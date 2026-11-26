@@ -244,3 +244,37 @@ test('også et vellykket kald logger kun koder og tal', async () => {
   assert.ok(svar.logs.length > 0);
   for (const o of svar.logs) tjekLog(o);
 });
+
+// Ét anonymt tal pr. note med referat: referat-faerdig logges kun, når referatet er sendt med 200.
+const faerdige = (logs) => logs.filter((o) => o.haendelse === 'referat-faerdig');
+const del = (tekst) => ({ bidder: [{ startSek: 0, overlapSek: 0, varighedSek: 60, tekst }] });
+
+test('referat-faerdig: én linje med kilde transskriber, kun koder', async () => {
+  const svar = await koer({}, {});
+  assert.equal(svar.status, 200);
+  assert.deepEqual(faerdige(svar.logs), [{ haendelse: 'referat-faerdig', kilde: 'transskriber' }]);
+  for (const o of svar.logs) tjekLog(o);
+});
+
+test('referat-faerdig: én linje med kilde referat for dele og gamle tekster', async () => {
+  for (const krop of [{ dele: [del('Hej fra Peter Hansen')], titel: 'HEMMELIG' }, { tekster: ['Hej fra Peter Hansen'], titel: 'HEMMELIG' }]) {
+    const svar = await koer({}, referatReq(json(krop)));
+    assert.equal(svar.status, 200);
+    assert.deepEqual(faerdige(svar.logs), [{ haendelse: 'referat-faerdig', kilde: 'referat' }]);
+    for (const o of svar.logs) tjekLog(o);
+  }
+});
+
+test('referat-faerdig logges ikke for bidder, tom tekst eller fejlet referat', async () => {
+  const bid = await koer({}, { headers: { 'x-kun-tekst': '1' } });
+  assert.equal(bid.status, 200);
+  assert.deepEqual(faerdige(bid.logs), []);
+  const tom = await koer({ gemini: { async transskriber(s) { for await (const _ of s) { /* læs */ } return { tekst: '' }; } } }, {});
+  assert.deepEqual(faerdige(tom.logs), []);
+  const mangler = await koer({ referat: fejlReferat(gFejl('tjeneste')) }, { headers: { 'x-referat-mangler': '1' } });
+  assert.equal(mangler.krop.referatMangler, true);
+  assert.deepEqual(faerdige(mangler.logs), []);
+  const fejlet = await koer({ referat: fejlReferat(gFejl('tjeneste')) }, referatReq(json({ tekster: ['Hej'] })));
+  assert.equal(fejlet.status, 502);
+  assert.deepEqual(faerdige(fejlet.logs), []);
+});

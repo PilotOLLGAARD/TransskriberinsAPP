@@ -160,7 +160,7 @@ function lavHandler({
 
   /** Referat, PDF og mail af en tekst. Fælles for én optagelse og flere dele. */
   async function lavResultat({
-    tekst, afsnit, titel, type, varighedSek, tidspunkt, signal, dele = [], huller = 0, mangler = [], timeoutMs,
+    tekst, afsnit, titel, type, varighedSek, tidspunkt, signal, dele = [], huller = 0, mangler = [], timeoutMs, kilde,
   }, spor) {
     log({ haendelse: 'referat-kald' });
     spor.trin = 'referat';
@@ -181,6 +181,8 @@ function lavHandler({
     const filnavn = pdf.filnavn({ titel: r.titel, tidspunkt });
     // Appen sender kun Word-dokumentet. PDF'en er reserve (fejlet Word) og til ældre apps.
     const word = lavWord(indhold, filnavn);
+    // Ét anonymt tal pr. note med referat til brugsoverblikket. Kun faste koder.
+    log({ haendelse: 'referat-faerdig', kilde });
     return {
       tekst: visTekst,
       titel: r.titel,
@@ -289,7 +291,7 @@ function lavHandler({
       } catch { /* bilaget får afsnittene, som de er */ }
       try {
         return sendJson(res, cors, 200, await lavResultat({
-          ...faelles, varighedSek: varighed, tekst: samlet.tekst, afsnit, dele: delStarter, huller: samlet.huller, mangler: samlet.mangler,
+          ...faelles, kilde: 'referat', varighedSek: varighed, tekst: samlet.tekst, afsnit, dele: delStarter, huller: samlet.huller, mangler: samlet.mangler,
         }, spor));
       } catch (e) {
         return sendFejl(res, cors, e, spor.trin);
@@ -303,6 +305,7 @@ function lavHandler({
     try {
       sendJson(res, cors, 200, await lavResultat({
         ...faelles,
+        kilde: 'referat',
         tekst: tekster.join(MARKOER),
       }, spor));
     } catch (e) {
@@ -391,6 +394,7 @@ function lavHandler({
       let resultat;
       try {
         resultat = await lavResultat({
+          kilde: 'transskriber',
           tekst,
           afsnit,
           titel: laesTitel(req.headers['x-titel']),
