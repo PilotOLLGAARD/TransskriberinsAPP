@@ -115,6 +115,8 @@ const FEJLVEJE = [
     { haendelse: 'gemini-fejl', kode: 'tjeneste', trin: 'transskription', googleStatus: status, googleKode }]),
   ['Gemini 400', { gemini: fejlGemini(gFejl('format', { status: 400, hvor: 'interactions', googleKode: 'INVALID_ARGUMENT' })) }, {}, 422, 'kanIkkeBehandles',
     { haendelse: 'gemini-fejl', kode: 'format', googleStatus: 400 }],
+  ['Gemini 400 med fast grund', { gemini: fejlGemini(gFejl('format', { status: 400, hvor: 'interactions', googleKode: 'invalid_request', googleGrund: 'lyd' })) }, {}, 422, 'kanIkkeBehandles',
+    { haendelse: 'gemini-fejl', kode: 'format', googleStatus: 400, googleKode: 'invalid_request', googleGrund: 'lyd' }],
   ...[401, 403].map((status) => [`Gemini ${status}`, { gemini: fejlGemini(gFejl('noegle', { status, hvor: 'upload-start' })) }, {}, 500, 'tjeneste',
     { haendelse: 'gemini-fejl', kode: 'noegle', trin: 'upload', googleStatus: status }]),
   ['Gemini upload fejler', { gemini: fejlGemini(gFejl('tjeneste', { status: 503, hvor: 'upload' })) }, {}, 502, 'tjeneste',

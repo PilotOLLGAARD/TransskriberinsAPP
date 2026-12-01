@@ -1076,3 +1076,61 @@ test('efter en blokering ventes 429 kun ud for lyd, Transcribe kan klare (ikke l
   await assert.rejects(lav(hent, { foerst: 'flash' }).transskriber(lyd(), valg('audio/mp4', { varighedSek: 630 })), (e) => e.googleKode === 'content_blocked');
   assert.deepEqual(modelIKald(kald), ['gemini-3.8-flash', 'gemini-3.5-transcribe'], 'ét forsøg med Transcribe, ingen venten');
 });
+
+// Fejl i produktion 30. nov. 2026: Flash svarede 400 invalid_request lige efter upload af en 22-min. iPhone-optagelse.
+// Googles besked logges aldrig, så grunden kunne ikke ses. Nu får fejlen en fast kode, der kan logges.
+test('Googles grund til en 400 bliver en fast kode, aldrig beskeden', async () => {
+  const tilfaelde = [
+    ['The File files/abc is not in an ACTIVE state and usage is not allowed. HEMMELIG', 'fil-ikke-klar'],
+    ['Unable to process input audio HEMMELIG', 'lyd'],
+    ['Request contains an invalid argument. HEMMELIG', 'andet'],
+    ['The input token count (1200000) exceeds the maximum number of tokens allowed', 'tokens'],
+  ];
+  for (const [besked, grund] of tilfaelde) {
+    const { hent } = falskHent({ interaktion: () => json(400, { error: { code: 'invalid_request', message: besked } }) });
+    await assert.rejects(lav(hent).transskriber(lyd(), langLyd()), (e) => {
+      assert.equal(e.kode, 'format');
+      assert.equal(e.googleKode, 'invalid_request');
+      assert.equal(e.googleGrund, grund, besked);
+      assert.ok(!JSON.stringify(e).includes('HEMMELIG') && !e.message.includes('HEMMELIG'));
+      return true;
+    });
+  }
+});
+
+test('en fil, Google stadig behandler efter upload, ventes klar, før transskriptionen bestilles', async () => {
+  let opslag = 0;
+  const { hent: grund, kald } = falskHent({
+    uploadSvar: () => json(200, { file: { ...FIL, state: 'PROCESSING' } }),
+  });
+  const hent = async (url, v = {}) => {
+    if (String(url) === `https://generativelanguage.googleapis.com/v1beta/${FIL.name}` && (v.method || 'GET') === 'GET') {
+      opslag++;
+      return json(200, { ...FIL, state: opslag < 3 ? 'PROCESSING' : 'ACTIVE' });
+    }
+    return grund(url, v);
+  };
+  const ventet = [];
+  const svar = await lav(hent, { vent: async (ms) => { ventet.push(ms); } }).transskriber(lyd(), langLyd());
+  assert.equal(svar.tekst, 'Hej');
+  assert.equal(opslag, 3);
+  assert.ok(ventet.length >= 2 && ventet.every((ms) => ms > 0 && ms <= 5000), String(ventet));
+  const urls = kald.map((k) => k.url);
+  assert.ok(urls.some((u) => u.endsWith('/v1beta/interactions')));
+});
+
+test('en fil, der allerede er klar efter upload, giver intet ekstra opslag', async () => {
+  const { hent, kald } = falskHent({ uploadSvar: () => json(200, { file: { ...FIL, state: 'ACTIVE' } }) });
+  await lav(hent).transskriber(lyd(), langLyd());
+  assert.ok(!kald.some((k) => k.url.endsWith(`/v1beta/${FIL.name}`) && (k.metode || 'GET') === 'GET'));
+});
+
+test('en fil, Google ikke kunne behandle (FAILED), giver formatfejl uden transskription', async () => {
+  const { hent: grund, kald } = falskHent({ uploadSvar: () => json(200, { file: { ...FIL, state: 'PROCESSING' } }) });
+  const hent = async (url, v = {}) => {
+    if (String(url) === `https://generativelanguage.googleapis.com/v1beta/${FIL.name}` && (v.method || 'GET') === 'GET') return json(200, { ...FIL, state: 'FAILED' });
+    return grund(url, v);
+  };
+  await assert.rejects(lav(hent).transskriber(lyd(), langLyd()), (e) => e.kode === 'format' && e.googleGrund === 'fil-fejlet' && e.trin === 'upload');
+  assert.ok(!kald.some((k) => k.url.endsWith('/v1beta/interactions')));
+});

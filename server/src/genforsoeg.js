@@ -37,6 +37,19 @@ function laesBeskedVent(besked) {
   return Math.round(((Number(m[1] || 0) * 60 + Number(m[2] || 0)) * 60 + Number(m[3] || 0)) * 1000);
 }
 
+/**
+ * Googles grund til en afvist forespørgsel som en fast kode, så den kan logges. Beskeden selv logges aldrig,
+ * da den kan indeholde detaljer fra kaldet. Fejlen i produktion 30. nov. 2026 (400 invalid_request) kunne ikke forklares uden.
+ */
+function laesGrund(besked) {
+  const b = String(besked || '');
+  if (!b) return undefined;
+  if (/ACTIVE state|not ready|still (being )?processed|PROCESSING/i.test(b)) return 'fil-ikke-klar';
+  if (/token/i.test(b)) return 'tokens';
+  if (/audio|decod|corrupt|codec|unsupported|mime|unable to process|could not process|media/i.test(b)) return 'lyd';
+  return 'andet';
+}
+
 /** "37s" eller "1.5s" fra google.rpc.RetryInfo. */
 function laesVarighed(v) {
   const m = /^(\d+(?:\.\d+)?)s$/.exec(String(v || '').trim());
@@ -60,6 +73,8 @@ function laesGoogleFejl(svar) {
         else if (typeof fejl.code === 'string' && GOOGLE_KODE_SMAA.test(fejl.code)) ud.googleKode = fejl.code;
         // Dagsgrænsen (fx 100 kald om dagen på Tier 1) kan ikke ventes ud inden for tidsgrænsen.
         if (/per day/i.test(String(fejl.message || ''))) ud.dagsgraense = true;
+        const grund = laesGrund(fejl.message);
+        if (grund) ud.grund = grund;
         const beskedVent = laesBeskedVent(fejl.message);
         if (beskedVent !== null) ud.retryMs = beskedVent;
         for (const d of Array.isArray(fejl.details) ? fejl.details : []) {
@@ -133,4 +148,4 @@ async function medGenforsoeg(kald, {
   }
 }
 
-module.exports = { medGenforsoeg, laesRetryAfter, laesGoogleFejl, MIDLERTIDIGE };
+module.exports = { medGenforsoeg, laesRetryAfter, laesGoogleFejl, laesGrund, MIDLERTIDIGE };

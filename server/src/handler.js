@@ -222,6 +222,8 @@ function lavHandler({
     const linje = { haendelse: 'gemini-fejl', kode, trin: (geminiFejl && e.trin) || trin };
     if (geminiFejl && Number.isInteger(e.status)) linje.googleStatus = e.status;
     if (geminiFejl && e.googleKode) linje.googleKode = e.googleKode;
+    // Fast kode for Googles grund til en 400 (fx fil-ikke-klar, lyd). Aldrig beskeden.
+    if (geminiFejl && e.googleGrund) linje.googleGrund = e.googleGrund;
     const type = geminiFejl ? e.fejltype : fejltype(e);
     if (type) linje.fejltype = type;
     log(linje);

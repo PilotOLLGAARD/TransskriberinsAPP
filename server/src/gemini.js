@@ -7,10 +7,14 @@
 
 const http = require('node:http');
 const https = require('node:https');
+const { setTimeout: sov } = require('node:timers/promises');
 const { medGenforsoeg, laesGoogleFejl } = require('./genforsoeg.js');
 
 const BASE = 'https://generativelanguage.googleapis.com';
 const SLET_TIMEOUT_MS = 5000;
+// Er filen ikke klar hos Google lige efter upload (state PROCESSING), spørges der igen så ofte, højst så længe.
+const FIL_VENT_MS = 2000;
+const FIL_MAKS_MS = 120 * 1000;
 
 // Typer, som telefonen eller filen kan have, oversat til dem, Google kender. Lyden sendes uændret.
 const MIME_NAVNE = {
@@ -31,15 +35,15 @@ const FLASH_PROMPT = 'Transskriber lyden ordret på dansk. Skriv kun det, der bl
   + 'en lang tale. Start hver linje med tidspunktet i lyden som [mm:ss], eller [t:mm:ss] efter den første time. '
   + 'Skriv tal, som de bliver sagt. Skriv "[uklart]", hvor noget ikke kan høres. Opfind aldrig noget.';
 // Det trin, en fejl skete i, som det står i loggen.
-const TRIN = { 'upload-start': 'upload', upload: 'upload', interactions: 'transskription', referat: 'referat' };
+const TRIN = { 'upload-start': 'upload', upload: 'upload', fil: 'upload', interactions: 'transskription', referat: 'referat' };
 
 class GeminiFejl extends Error {
   /**
    * @param {'tjeneste'|'noegle'|'format'} kode
-   * @param {{status?: number, hvor?: string, trin?: string, googleKode?: string, fejltype?: string}} [detaljer]
+   * @param {{status?: number, hvor?: string, trin?: string, googleKode?: string, googleGrund?: string, fejltype?: string}} [detaljer]
    *   Kun tal og faste navne, så de kan logges. Aldrig Googles besked eller indhold fra kaldet.
    */
-  constructor(kode, besked, { status, hvor, trin, googleKode, fejltype } = {}) {
+  constructor(kode, besked, { status, hvor, trin, googleKode, googleGrund, fejltype } = {}) {
     super(besked);
     this.name = 'GeminiFejl';
     this.kode = kode;
@@ -47,6 +51,8 @@ class GeminiFejl extends Error {
     if (hvor !== undefined) this.hvor = hvor;
     if (trin || TRIN[hvor]) this.trin = trin || TRIN[hvor];
     if (googleKode) this.googleKode = googleKode;
+    // Fast kode for Googles grund (fx fil-ikke-klar, lyd), aldrig beskeden.
+    if (googleGrund) this.googleGrund = googleGrund;
     if (fejltype) this.fejltype = fejltype;
   }
 }
@@ -65,8 +71,9 @@ function httpFejl(status, hvor) {
 /** Som httpFejl, men med Googles faste fejlkode (fx RESOURCE_EXHAUSTED) fra svarets krop. */
 async function svarFejl(svar, hvor) {
   const e = httpFejl(svar.status, hvor);
-  const { googleKode, dagsgraense } = await laesGoogleFejl(svar);
+  const { googleKode, dagsgraense, grund } = await laesGoogleFejl(svar);
   if (googleKode) e.googleKode = googleKode;
+  if (grund && svar.status === 400) e.googleGrund = grund;
   // Googles grænse for i dag er nået. Brugeren skal vide, at det først virker igen i morgen.
   if (svar.status === 429 && dagsgraense) e.kode = 'kvote';
   return e;
@@ -187,6 +194,25 @@ function lavGemini({
     const { file } = await svar.json();
     if (!file || !file.uri || !file.name) throw new GeminiFejl('tjeneste', 'upload: uventet svar', { trin: 'upload' });
     return file;
+  }
+
+  /**
+   * Google kan stadig behandle filen lige efter upload. Den bruges først, når den er ACTIVE (Googles egen
+   * fremgangsmåde for Files API). Er den klar med det samme, laves intet ekstra kald.
+   */
+  async function ventPaaFil(fil, signal, frist) {
+    let tilstand = fil.state;
+    const slut = Math.min(frist, nu() + FIL_MAKS_MS);
+    while (tilstand === 'PROCESSING') {
+      if (nu() + FIL_VENT_MS > slut) throw new GeminiFejl('tjeneste', 'fil: ikke klar', { trin: 'upload' });
+      await (vent ? vent(FIL_VENT_MS, signal) : sov(FIL_VENT_MS, undefined, { signal }));
+      const svar = await genforsoeg('fil', () => hentKald(`${BASE}/v1beta/${fil.name}`, {
+        headers: { 'x-goog-api-key': noegle }, signal,
+      }), signal, frist);
+      if (!svar.ok) throw await svarFejl(svar, 'fil');
+      tilstand = (await svar.json())?.state;
+    }
+    if (tilstand === 'FAILED') throw new GeminiFejl('format', 'fil: kunne ikke behandles', { trin: 'upload', googleGrund: 'fil-fejlet' });
   }
 
   /** Kroppen til Transcribe eller Flash. Begge bruger den samme uploadede fil. */
@@ -329,6 +355,7 @@ function lavGemini({
         const fil = await upload(strom, bytes, type, samlet, frist, navn, () => husk(navn));
         // Google bør bruge vores navn. Gør den ikke, slettes begge.
         if (fil.name !== navn) husk(fil.name);
+        await ventPaaFil(fil, samlet, frist);
         trin = 'transskription';
         if (flashFoerst) {
           const startetFlash = nu();
