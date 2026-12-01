@@ -1515,3 +1515,77 @@ test('er alle småbidder under en bid med spring blokeret, bruges bidens egen te
   const bid = bidder.find((b) => b.startSek === 29 * 60);
   assert.match(bid.tekst, /ord ved 900/);
 });
+
+// Fejl i produktion 30. nov. 2026: en 22-min. iPhone-optagelse blev sendt hel, og Google svarede 400 (kunne ikke bruge
+// filen). Noten stod som "kunne ikke behandles" uden Prøv igen. Nu prøves lyden i småbidder, som klipningen pakker
+// på ny af hele lydrammer, så en fejl i filens indpakning eller ét stykke lyd ikke stopper hele referatet.
+const KORT = { id: 'a', status: STATUS.FEJL, fejlType: 'kanIkkeBehandles', mime: 'audio/mp4', oprettet: 7, titel: 'Møde', varighedMs: 22 * MIN, delVarigheder: [22 * MIN] };
+const kanIkke = () => Object.assign(new Error(), { type: 'kanIkkeBehandles' });
+const sendteTekster = (s) => Promise.all(s.t.lydListe.map(([lyd]) => lyd.text()));
+
+test('en hel optagelse, Google ikke kunne læse, prøves i småbidder på 10 min. uden at sende hele filen igen, og får et referat', async () => {
+  const s = opsaet({
+    noter: [KORT], opdeling: falskOpdeling(), bidder: BIDDER_STD,
+    sendLyd: async (lyd) => { if ((await lyd.text()) === 'lyd') throw kanIkke(); return bidTekst(lyd); },
+  });
+  await s.forloeb.behandlOgSend('a');
+  assert.deepEqual((await sendteTekster(s)).sort(), ['d0:0-10', 'd0:19-22', 'd0:9-20', 'lyd'].sort());
+  for (const [, , , meta] of s.t.lydListe.slice(1)) assert.equal(meta.kunTekst, true);
+  assert.equal(s.t.referatKald.length, 1);
+  const bidder = s.t.referatKald[0][0].dele[0].bidder;
+  assert.deepEqual(bidder.map((b) => [b.startSek, b.mangler ?? false]), [[0, false], [540, false], [1140, false]]);
+  assert.equal(s.lager.kort.get('a').status, STATUS.SENDT);
+});
+
+test('en hel optagelse, som Googles filter blokerer, prøves også i småbidder', async () => {
+  const s = opsaet({
+    noter: [{ ...KORT, status: STATUS.GEMT, fejlType: undefined }], opdeling: falskOpdeling(), bidder: BIDDER_STD,
+    sendLyd: async (lyd) => { if ((await lyd.text()) === 'lyd') throw blokeret(); return bidTekst(lyd); },
+  });
+  await s.forloeb.behandl('a');
+  assert.equal(s.t.lydKald, 4);
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+});
+
+test('en småbid, Google heller ikke kan læse, deles i 5 min. og står til sidst som manglende; resten giver referatet', async () => {
+  const s = opsaet({
+    noter: [KORT], opdeling: falskOpdeling(), bidder: BIDDER_STD,
+    sendLyd: async (lyd) => {
+      const t = await lyd.text();
+      if (t === 'lyd' || t === 'd0:9-20' || t === 'd0:13-19') throw kanIkke();
+      return bidTekst(lyd);
+    },
+  });
+  await s.forloeb.behandl('a');
+  const sendt = await sendteTekster(s);
+  for (const fem of ['d0:9-14', 'd0:13-19', 'd0:18-20']) assert.ok(sendt.includes(fem), `${fem} i ${sendt}`);
+  const mangler = s.t.referatKald[0][0].dele[0].bidder.filter((b) => b.mangler);
+  assert.deepEqual(mangler.map((b) => b.startSek), [13 * 60]);
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+});
+
+test('kan ingen del læses, fejler noten med kanIkkeBehandles; Prøv igen prøver småbidderne igen, aldrig hele filen', async () => {
+  let virker = false;
+  const s = opsaet({
+    noter: [KORT], opdeling: falskOpdeling(), bidder: BIDDER_STD,
+    sendLyd: async (lyd) => { if (!virker || (await lyd.text()) === 'lyd') throw kanIkke(); return bidTekst(lyd); },
+  });
+  await s.forloeb.behandl('a');
+  assert.equal(s.lager.kort.get('a').status, STATUS.FEJL);
+  assert.equal(s.lager.kort.get('a').fejlType, 'kanIkkeBehandles');
+  assert.equal(s.t.referatKald.length, 0);
+  virker = true;
+  const foer = s.t.lydKald;
+  await s.forloeb.behandl('a');
+  assert.ok(s.t.lydKald > foer, 'småbidderne prøves igen');
+  assert.equal((await sendteTekster(s)).filter((t) => t === 'lyd').length, 1, 'hele filen sendes kun én gang');
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+});
+
+test('en hel optagelse, der ikke kan klippes og ikke kan læses, prøves én gang til og fejler med kanIkkeBehandles', async () => {
+  const s = opsaet({ noter: [KORT], opdeling: falskOpdeling({ kanIkke: [0] }), bidder: BIDDER_STD, sendLyd: async () => { throw kanIkke(); } });
+  await s.forloeb.behandl('a');
+  assert.equal(s.t.lydKald, 2);
+  assert.equal(s.lager.kort.get('a').fejlType, 'kanIkkeBehandles');
+  assert.ok(await s.lager.hentLyd('a'));
+});

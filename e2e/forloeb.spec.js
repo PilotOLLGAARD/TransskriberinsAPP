@@ -427,12 +427,26 @@ test('referat-fejl to gange: Fejlet med lyden gemt, og Prøv igen laver kun refe
   await kontekst.close();
 });
 
-test('kan ikke behandles vises og kan slettes uden dialog', async () => {
+test('en optagelse, Google ikke kunne bruge hel, sendes alligevel (prøves igen som bid), og der kommer et referat', async () => {
   const { kontekst, side } = await nyTelefon(miljoe);
   await logInd(side);
+  const foer = await tal(miljoe);
   await saetNaesteFejl(miljoe, 'format');
+  await optag(side, { titel: 'Afvist hel' });
+  await vis(side, SENDT);
+  const efter = await tal(miljoe);
+  assert.equal(efter.geminiKald - foer.geminiKald, 2, 'hel fil, derefter som bid');
+  assert.equal(efter.sidsteReferat.titel, 'Afvist hel');
+  await kontekst.close();
+});
+
+test('kan ikke behandles vises med Prøv igen og kan slettes uden dialog', async () => {
+  const { kontekst, side } = await nyTelefon(miljoe);
+  await logInd(side);
+  await saetNaesteFejl(miljoe, 'formatAltid');
   await optag(side);
-  await vis(side, 'Optagelsen kunne ikke behandles.');
+  await vis(side, 'Google kunne ikke læse lyden. Optagelsen er gemt på telefonen. Tryk Prøv igen.');
+  await knap(side, 'Prøv igen').waitFor();
   await tilForsiden(side);
   side.once('dialog', () => assert.fail('der må ikke komme en dialog'));
   await knap(side, 'Slet').click();

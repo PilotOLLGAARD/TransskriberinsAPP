@@ -1337,7 +1337,8 @@ function skaermFremdrift() {
   const meta = [type, formaterVarighed(note.varighedMs)].filter(Boolean).join(' · ');
   let nederst;
   if (fejl) {
-    const kanIgen = !['ingenTale', 'kanIkkeBehandles', 'forLang', 'forLangFormat', 'blokeret'].includes(note.fejlType) && !note.maaskeSendt;
+    // Kunne Google ikke bruge lyden, kan Prøv igen lykkes (lyden prøves i småbidder). Kun for lange filer giver det intet.
+    const kanIgen = !['ingenTale', 'forLang', 'forLangFormat'].includes(note.fejlType) && !note.maaskeSendt;
     const igen = note.fejlType === 'login'
       ? knap('Log ind og prøv igen', () => logInd({ id: note.id, handling: note.status === STATUS.TEKST_KLAR ? 'send' : 'behandl' }), { ikonNavn: 'person' })
       : knap('Prøv igen', () => behandlOgSend(note.id), { ikonNavn: 'igen' });

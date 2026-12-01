@@ -76,6 +76,8 @@ function startLokal({ port = 4280 } = {}) {
         tilstand.tomSha = tilstand.modtaget.sha256;
       }
       if (tilstand.tomSha && tilstand.tomSha === tilstand.modtaget.sha256) return { tekst: '' };
+      // formatAltid: Google kan aldrig bruge lyden, heller ikke i småbidder, til fejlen sættes til noget andet.
+      if (tilstand.naesteFejl === 'formatAltid') throw new GeminiFejl('format', 'testfejl');
       // Kun transskriptionens egne fejl bruges her. Fejl i referat og mail venter på deres tur.
       const fejl = ['tjeneste', 'format', 'tom', 'langsom'].includes(tilstand.naesteFejl) ? tilstand.naesteFejl : null;
       if (fejl) tilstand.naesteFejl = null;

@@ -10,6 +10,8 @@ const FRISK_MS = 30 * 1000;
 const SAMTIDIGE_BIDDER = 3;
 // Blokeret eller tom bid: mindre bidder på 10 min. (efter en hel bid), derefter 5 min. (efter en på 10 min.).
 const SMAA_TRIN = (bidder) => [bidder.smaaBidMs, bidder.smaaBidMs / 2];
+// Google kunne ikke bruge lyden (400) eller filteret afviste den. Så prøves den i småbidder.
+const PROEV_SMAA = new Set(['kanIkkeBehandles', 'blokeret']);
 // Midlertidige fejl ventes ud så længe, før noten fejler. Login, dagsgrænse og formatfejl ventes ikke ud.
 const VENT_MS = [20000, 60000];
 const VENTES_UD = new Set(['net', 'tjeneste']);
@@ -192,11 +194,17 @@ export function lavForloeb({
    * Blokerer Googles filter en bid, eller kommer den tom tilbage, prøves den i mindre bidder (10, derefter 5 min.);
    * en tom bid på 5 min. prøves med den anden model. Først derefter mangler den, og det står i referatet.
    * Midlertidige fejl (net, tjeneste) ventes ud og prøves igen, før noten fejler.
+   * helFejlede: hele lyden blev sendt og afvist (400 eller filteret). Så sendes den ikke hel igen, men i småbidder.
    */
-  async function behandlBidder(id, note, bevis, signal) {
+  async function behandlBidder(id, note, bevis, signal, { helFejlede = false } = {}) {
     const dele = delePaa(note);
     // Tilstanden: { [del]: { plan, varighedMs, tekster: { [nr]: { tekst, afsnit } | { mangler } | { smaa: { plan, tekster } } } } }.
     const tilstand = JSON.parse(JSON.stringify(note.bidder ?? {}));
+    // Prøv igen efter "kunne ikke behandles": ingen bid gav tekst sidst. Bidder, Google afviste, prøves igen
+    // (det kan have været midlertidigt). Tomme bidder (ingen tale) sendes ikke igen.
+    if (note.status === STATUS.FEJL && PROEV_SMAA.has(note.fejlType)) {
+      for (const t of Object.values(tilstand)) for (const b of [...blade(t)]) if (b.svar?.mangler && !b.svar.tom) saetSvar(t, b.sti, undefined);
+    }
     // Alle deles lyd i én gennemgang af lageret. En del uden lyd (appen lukket lige efter Fortsæt) er ikke med.
     const kildePr = await lager.lavKilder(id);
     const tom = (d) => !kildePr.has(d) || kildePr.get(d).stoerrelse === 0;
@@ -288,6 +296,8 @@ export function lavForloeb({
         meld();
         vaek();
       };
+      // Hele lyden er allerede afvist: den deles straks i stedet for at blive sendt hel igen.
+      if (helFejlede && bid.hel && sti.length === 1 && plan.length) return delOp();
       /** Den anden model. Fejler den (blokeret, net, dagsgrænse), gives null: den har ingen bedre tekst. */
       const reserve = async () => {
         try {
@@ -318,10 +328,11 @@ export function lavForloeb({
         if (erTomtSvar(svar) && (signal.aborted || fejl)) return;
         resultat = erTomtSvar(svar) ? { mangler: true, tom: true, tekst: '' } : somResultat(svar);
       } catch (e) {
-        if (e?.type !== 'blokeret') throw e;
-        // Googles filter: bidden prøves i mindre bidder. Den mindste bid (eller en, der ikke kan deles) mangler.
+        if (!PROEV_SMAA.has(e?.type)) throw e;
+        // Googles filter, eller Google kunne ikke bruge lyden: bidden prøves i mindre bidder, som klipningen pakker
+        // på ny af hele lydrammer. Den mindste bid (eller en, der ikke kan deles) mangler, og det står i referatet.
         if (plan.length) return delOp();
-        resultat = { mangler: true, tekst: '' };
+        resultat = { mangler: true, tekst: '', ...(e.type === 'kanIkkeBehandles' ? { ulaeselig: true } : {}) };
       }
       saetSvar(tilstand[d], sti, resultat);
       await gem();
@@ -376,7 +387,11 @@ export function lavForloeb({
     const alle = tilServer.flatMap((d) => d.bidder);
     // Intet ord nogen steder: "ingen tale" som før. Ellers blokeret, hvis Googles filter afviste det hele.
     if (!alle.some((b) => b.tekst.trim()) && alle.every((b) => b.mangler ? b.tom : true)) return { tekst: '' };
-    if (alle.every((b) => b.mangler)) throw Object.assign(new Error('blokeret'), { type: 'blokeret' });
+    if (alle.every((b) => b.mangler)) {
+      // Kunne Google ikke bruge lyden, siges det; ellers var det filteret.
+      const ulaeselig = Object.values(tilstand).some((t) => [...blade(t)].some((b) => b.svar?.ulaeselig));
+      throw Object.assign(new Error(ulaeselig ? 'kanIkkeBehandles' : 'blokeret'), { type: ulaeselig ? 'kanIkkeBehandles' : 'blokeret' });
+    }
     for (const d of tilServer) for (const b of d.bidder) delete b.tom;
     return sendReferat(
       { dele: tilServer, titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet },
@@ -452,6 +467,11 @@ export function lavForloeb({
             // Kun til skærmen. Gemmes ikke.
             vedFremdrift: (sendt, ialt) => vedUpload(id, sendt, ialt),
             signal,
+          }).catch(async (e) => {
+            // Google kunne ikke bruge hele filen (fx 400 efter et opkald under optagelsen, 30. nov. 2026), eller
+            // filteret afviste den. Lyden prøves i småbidder; bidderne gemmes, så Prøv igen aldrig sender hele filen igen.
+            if (!PROEV_SMAA.has(e?.type) || signal.aborted) throw e;
+            return behandlBidder(id, note, bevis, signal, { helFejlede: true });
           });
         if (!viaDele && svar.referatMangler && svar.tekst) {
           // Transskriptionen lykkedes, men referatet fejlede på serveren. Teksten gemmes, før referatet

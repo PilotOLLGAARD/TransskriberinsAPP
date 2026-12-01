@@ -97,7 +97,9 @@ test('beskederne om lange optagelser og flere filer', () => {
   assert.equal(BESKEDER.forLangFormat, 'Lydfiler i dette format kan højst være 2½ time. Gem optagelsen som m4a eller mp3, og prøv igen.');
   assert.equal(BESKEDER.forMangeFiler, 'Du kan højst vælge 10 lydfiler ad gangen.');
   assert.equal(BESKEDER.samletForLang, 'Lydfilerne er tilsammen længere end 4 timer.');
-  assert.equal(BESKEDER.blokeret, BESKEDER.kanIkkeBehandles);
+  // Konkret grund og Prøv igen (fejlen 30. nov. 2026 stod uden knap og uden grund).
+  assert.equal(BESKEDER.kanIkkeBehandles, 'Google kunne ikke læse lyden. Optagelsen er gemt på telefonen. Tryk Prøv igen. Kontakt Rasmus Winther på rw@ollgaard.dk, hvis det sker igen.');
+  assert.equal(BESKEDER.blokeret, 'Googles filter afviste lyden. Optagelsen er gemt på telefonen. Tryk Prøv igen. Kontakt Rasmus Winther på rw@ollgaard.dk, hvis det sker igen.');
   assert.equal(lidtPlads(42), 'Telefonen har kun plads til ca. 42 minutters optagelse. Slet gamle filer, hvis mødet bliver langt.');
 });
 
