@@ -62,6 +62,14 @@ function geminiMime(mime) {
   return MIME_NAVNE[m] || m;
 }
 
+// Googles indholdsfilter: "content_blocked" indtil november 2026, "safety" fra 1. dec. 2026 (testbænken).
+const FILTER_KODER = new Set(['content_blocked', 'safety']);
+
+/** Om Googles filter afviste lyden (en 400 med en af filterets koder). */
+function erBlokeret(e) {
+  return e instanceof GeminiFejl && e.status === 400 && FILTER_KODER.has(e.googleKode);
+}
+
 function httpFejl(status, hvor) {
   if (status === 400) return new GeminiFejl('format', `${hvor}: ugyldig forespørgsel`, { status, hvor });
   if (status === 401 || status === 403) return new GeminiFejl('noegle', `${hvor}: nøgle afvist`, { status, hvor });
@@ -327,7 +335,7 @@ function lavGemini({
 
   /** Hvorfor Transcribe skal tage over efter en fejl fra Flash, eller null. Som skiftGrund, plus blokeret indhold. */
   function flashSkiftGrund(e, startet, frist, signal) {
-    if (e instanceof GeminiFejl && !signal.aborted && e.status === 400 && e.googleKode === 'content_blocked') return 'blokeret';
+    if (!signal.aborted && erBlokeret(e)) return 'blokeret';
     return skiftGrund(e, startet, frist, signal);
   }
 
@@ -413,4 +421,4 @@ function lavGemini({
   };
 }
 
-module.exports = { lavGemini, GeminiFejl, geminiMime, hentUdenGraense, httpFejl, svarFejl, fejltype, udtraekTekst, BASE };
+module.exports = { lavGemini, GeminiFejl, erBlokeret, geminiMime, hentUdenGraense, httpFejl, svarFejl, fejltype, udtraekTekst, BASE };

@@ -975,6 +975,16 @@ test('Flash blokeret (content_blocked): Transcribe tager over med samme fil, nå
   assert.ok(logs.some((l) => l.haendelse === 'model-skift' && l.grund === 'blokeret' && l.fra === 'flash' && l.til === 'transcribe'));
 });
 
+// Testbænken 1. dec. 2026: Googles filter svarer nu 400 med koden "safety" i stedet for "content_blocked".
+test('Flash blokeret med koden safety: Transcribe tager over som ved content_blocked', async () => {
+  const { hent, kald } = falskHent({ interaktion: perModel({ flash: () => json(400, { error: { code: 'safety', message: 'blocked' } }) }) });
+  const logs = [];
+  const svar = await lav(hent, { foerst: 'flash', log: (o) => logs.push(o) }).transskriber(lyd(), langLyd());
+  assert.equal(svar.tekst, 'Hej');
+  assert.deepEqual(modelIKald(kald), ['gemini-3.8-flash', 'gemini-3.5-transcribe']);
+  assert.ok(logs.some((l) => l.haendelse === 'model-skift' && l.grund === 'blokeret'));
+});
+
 test('Flash overbelastet efter genforsøg: Transcribe tager over, når optagelsen er kort', async () => {
   const { hent, kald } = falskHent({ interaktion: perModel({ flash: raekke(503) }) });
   // Fuld tidsgrænse som på Cloud Run: skiftet kræver mindst 60 s tilbage.

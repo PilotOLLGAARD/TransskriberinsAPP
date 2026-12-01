@@ -772,6 +772,14 @@ test('lyd, som Googles filter blokerer, giver 422 blokeret', async () => {
   assert.deepEqual(await svar.json(), { fejl: 'blokeret' });
 });
 
+test('Googles nye kode safety for filteret giver også 422 blokeret', async () => {
+  const blokeret = new GeminiFejl('format', 'blokeret', { status: 400, googleKode: 'safety', hvor: 'interactions' });
+  const s = await start({ gemini: falskGemini(async () => { throw blokeret; }) });
+  const svar = await post(s.adresse, { headers: { 'x-kun-tekst': '1' } });
+  assert.equal(svar.status, 422);
+  assert.deepEqual(await svar.json(), { fejl: 'blokeret' });
+});
+
 test('andre formatfejl giver stadig 422 kan-ikke-behandles', async () => {
   const s = await start({ gemini: falskGemini(async () => { throw new GeminiFejl('format', 'x', { status: 400 }); }) });
   assert.deepEqual(await (await post(s.adresse)).json(), { fejl: 'kan-ikke-behandles' });

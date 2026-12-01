@@ -1,7 +1,7 @@
 'use strict';
 
 const { Transform, pipeline } = require('node:stream');
-const { GeminiFejl, fejltype } = require('./gemini.js');
+const { GeminiFejl, erBlokeret, fejltype } = require('./gemini.js');
 const { laesType } = require('./typer.js');
 const { lavEmne, lavHtml } = require('./besked.js');
 const wordDel = require('./docx.js');
@@ -233,7 +233,7 @@ function lavHandler({
   function sendFejl(res, cors, e, trin) {
     const kode = logFejl(e, trin);
     // Googles filter: appen deler bidden i mindre stykker. Ældre apps læser 422 som før.
-    if (kode === 'format' && e?.googleKode === 'content_blocked') return sendJson(res, cors, 422, { fejl: 'blokeret' });
+    if (kode === 'format' && erBlokeret(e)) return sendJson(res, cors, 422, { fejl: 'blokeret' });
     if (kode === 'format') return sendJson(res, cors, 422, { fejl: 'kan-ikke-behandles' });
     if (kode === 'noegle') return sendJson(res, cors, 500, { fejl: 'server-ikke-klar' });
     if (kode === 'kvote') return sendJson(res, cors, 503, { fejl: 'kvote' });
