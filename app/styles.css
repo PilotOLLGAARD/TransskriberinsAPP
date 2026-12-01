@@ -255,11 +255,14 @@ button svg { width: 26px; height: 26px; }
   .bund:not(.nat) {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    column-gap: 8px;
+    column-gap: 6px;
     row-gap: 14px;
     align-items: stretch;
+    /* Lidt smallere kant, så "Tidligere" kan stå hel på en iPhone SE med 200 % tekst. */
+    padding-left: calc(8px + var(--kant-v));
+    padding-right: calc(8px + var(--kant-h));
   }
-  .bund:not(.nat) .bund-knap { grid-row: 1; min-width: 0; max-width: none; padding: 8px 4px; }
+  .bund:not(.nat) .bund-knap { grid-row: 1; min-width: 0; max-width: none; padding: 8px 2px; }
   .bund:not(.nat) .optag { grid-row: 2; grid-column: 1 / -1; justify-self: center; margin-top: 0; }
 }
 /* Endnu smallere (iPhone SE med 200 % tekst): ordene kan ikke være der. Kun ikonerne vises; knappernes navn er det samme. */
