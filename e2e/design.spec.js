@@ -179,6 +179,78 @@ test('forsiden uden ventende optagelser forklarer, hvad man gør', async () => {
   await kontekst.close();
 });
 
+/**
+ * Bundlinjens knapper: luften mellem Optags ring (9,5 px uden om cirklen) og Tidligere og Upload lydfil,
+ * om alt ligger på skærmen, om teksten er inde i knapperne, og om Optag står i midten.
+ * Måles med Arial (Liberation Sans på Linux), så GitHub giver samme mål.
+ */
+async function bundMaal(side) {
+  await side.evaluate(() => { document.body.style.fontFamily = 'Arial, "Liberation Sans", sans-serif'; });
+  await side.waitForTimeout(100);
+  return side.evaluate(() => {
+    const o = document.querySelector('.bund .optag').getBoundingClientRect();
+    const r = o.width / 2 + 9.5;
+    const cx = o.x + o.width / 2;
+    const cy = o.y + o.height / 2;
+    const sider = [...document.querySelectorAll('.bund .bund-knap')].map((b) => {
+      const q = b.getBoundingClientRect();
+      const d = Math.hypot(cx - Math.max(q.left, Math.min(cx, q.right)), cy - Math.max(q.top, Math.min(cy, q.bottom)));
+      return {
+        navn: b.textContent,
+        q: { left: q.left, right: q.right, top: q.top, bottom: q.bottom, width: q.width, height: q.height },
+        luft: d - r,
+        tekstUd: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1,
+      };
+    });
+    return { optag: { left: o.left, right: o.right, top: o.top, bottom: o.bottom }, cx, bredde: innerWidth, hoejde: innerHeight, vandret: document.documentElement.scrollWidth - innerWidth, sider };
+  });
+}
+
+function tjekBund(m, hvor) {
+  assert.ok(Math.abs(m.cx - m.bredde / 2) <= 1, `${hvor}: Optag står ikke i midten (${Math.round(m.cx)} af ${m.bredde})`);
+  assert.ok(m.vandret <= 0, `${hvor}: siden ruller ${m.vandret} px vandret`);
+  assert.ok(m.optag.left >= 0 && m.optag.right <= m.bredde && m.optag.bottom <= m.hoejde, `${hvor}: Optag uden for skærmen`);
+  assert.equal(m.sider.length, 2, `${hvor}: Tidligere og Upload lydfil mangler`);
+  for (const s of m.sider) {
+    assert.ok(s.luft >= 4, `${hvor}: ${s.navn} ligger ${Math.round(s.luft * 10) / 10} px fra Optags ring (mindst 4)`);
+    assert.ok(s.q.left >= 0 && s.q.right <= m.bredde && s.q.top >= 0 && s.q.bottom <= m.hoejde, `${hvor}: ${s.navn} uden for skærmen`);
+    assert.ok(!s.tekstUd, `${hvor}: teksten i ${s.navn} går ud over knappen`);
+    assert.ok(s.q.width >= 44 && s.q.height >= 44, `${hvor}: ${s.navn} er for lille at ramme`);
+  }
+  const [a, b] = m.sider.map((s) => s.q);
+  assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `${hvor}: Tidligere og Upload lydfil overlapper`);
+}
+
+// Telefonens størrelser. 200 % er stor tekst som sidezoom (Android og Safari): halvt så mange CSS-punkter.
+for (const [bredde, hoejde] of [[320, 568], [375, 667], [390, 844], [412, 915]]) {
+  for (const zoom of [1, 2]) {
+    test(`bundlinjen overlapper ikke på ${bredde} x ${hoejde} med ${zoom * 100} % tekst, logget ind og ud, og Stop ligger, hvor Optag lå`, async () => {
+      const viewport = { width: Math.round(bredde / zoom), height: Math.round(hoejde / zoom) };
+      const { kontekst, side } = await nyTelefon(miljoe, { viewport, deviceScaleFactor: 2 * zoom });
+      const hvor = `${bredde} x ${hoejde}, ${zoom * 100} %`;
+      await logInd(side);
+      tjekBund(await bundMaal(side), `${hvor}, logget ind`);
+      const foer = await boks(knap(side, 'Optag'));
+      await knap(side, 'Optag').click();
+      const efter = await boks(knap(side, 'Stop'));
+      for (const maal of ['x', 'y', 'width', 'height']) {
+        assert.ok(Math.abs(foer[maal] - efter[maal]) <= 2, `${hvor}: ${maal}: Optag ${foer[maal]}, Stop ${efter[maal]}`);
+      }
+      await side.waitForTimeout(800);
+      await knap(side, 'Stop').click();
+      await side.getByLabel(FELT).waitFor();
+      // Logget ud med en optagelse, der venter: forsiden med login-boksen og bundlinjen.
+      await side.goto(miljoe.adresse);
+      await knap(side, 'Information').click();
+      await knap(side, 'Log ud').click();
+      await vis(side, 'Du er ikke logget ind.');
+      await knap(side, 'Optag').waitFor();
+      tjekBund(await bundMaal(side), `${hvor}, logget ud`);
+      await kontekst.close();
+    });
+  }
+}
+
 // Optageskærmen
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 647 }, { width: 320, height: 568 }]) {

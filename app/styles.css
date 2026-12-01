@@ -134,7 +134,8 @@ picture { display: block; flex: none; }
 .ordmaerke { display: block; height: 28px; width: auto; }
 
 /* Lille knap i toppen. Stadig over 44 px, så den kan rammes med handsker. */
-.top { justify-content: space-between; gap: 12px; }
+/* Med stor tekst eller zoom kan Information gå ned på en linje for sig i stedet for at rage ud over kanten. */
+.top { flex-wrap: wrap; justify-content: space-between; gap: 12px; }
 .top-knap {
   width: auto;
   min-height: 48px;
@@ -146,6 +147,10 @@ picture { display: block; flex: none; }
   font-size: 18px;
 }
 .top-knap svg { width: 22px; height: 22px; }
+/* Meget smal skærm (stor tekst eller zoom): et ord, der er længere end linjen, deles i stedet for at rage ud over kanten.
+   Allersmallest (iPhone SE med 200 % tekst) kun ordet i knappen, så den kan være der. */
+@media (max-width: 319px) { body { overflow-wrap: anywhere; } }
+@media (max-width: 179px) { .top-knap svg { display: none; } }
 
 .titel { margin: 18px 0 6px; overflow-wrap: anywhere; }
 /* En optagelses navn: lange ord deles ved stavelser, hvor telefonen kan. Ellers hvor som helst, så intet rager ud.
@@ -195,8 +200,9 @@ button svg { width: 26px; height: 26px; }
 
 /* Forsiden: fast bundlinje med Tidligere, Optag og Upload lydfil, inden for tommelfingerens rækkevidde. */
 
-/* Optag rager op over linjen. Linjen er lige høj på alle skærme. */
-:root { --optag-str: 148px; --optag-loeft: 56px; }
+/* Optag rager op over linjen. Linjen er lige høj på alle skærme.
+   --bund-ekstra er den række, Tidligere og Upload lydfil får over Optag på meget smalle skærme (se nederst). */
+:root { --optag-str: 148px; --optag-loeft: 56px; --bund-ekstra: 0px; }
 @media (max-height: 700px) { :root { --optag-str: 120px; --optag-loeft: 28px; } }
 /* Smalleste skærme: mindre Optag, så Tidligere og Upload lydfil har plads ved siden af. */
 @media (max-width: 340px) { :root { --optag-str: 120px; --optag-loeft: 28px; } }
@@ -210,7 +216,8 @@ button svg { width: 26px; height: 26px; }
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 8px;
+  /* Optags ring rager 9,5 px ud over cirklen. Afstanden giver lidt luft uden om den, så intet overlapper. */
+  gap: 14px;
   padding: 12px calc(16px + var(--kant-h)) calc(12px + var(--kant-bund)) calc(16px + var(--kant-v));
   background: var(--materiale);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -219,7 +226,7 @@ button svg { width: 26px; height: 26px; }
 }
 
 /* Lige så høj som bundlinjen og Optag, der rager op over den. */
-.bund-plads { flex: none; height: calc(var(--optag-str) + 24px + var(--kant-bund)); }
+.bund-plads { flex: none; height: calc(var(--optag-str) + 24px + var(--bund-ekstra) + var(--kant-bund)); }
 
 .bund-knap {
   /* Deler pladsen ved siden af Optag. Aldrig smallere end 76 px. */
@@ -239,7 +246,28 @@ button svg { width: 26px; height: 26px; }
 }
 
 .bund-knap svg { width: 26px; height: 26px; }
-@media (max-width: 340px) { .bund { gap: 6px; padding-left: calc(10px + var(--kant-v)); padding-right: calc(10px + var(--kant-h)); } }
+@media (max-width: 340px) { .bund { padding-left: calc(10px + var(--kant-v)); padding-right: calc(10px + var(--kant-h)); } }
+
+/* Under 320 punkter (fx stor tekst eller zoom) er der ikke plads til tre knapper ved siden af hinanden.
+   Så står Tidligere og Upload lydfil i en række over Optag, og Optag bliver nederst i midten, hvor Stop kommer. */
+@media (max-width: 319px) {
+  :root { --bund-ekstra: 112px; }
+  .bund:not(.nat) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 8px;
+    row-gap: 14px;
+    align-items: stretch;
+  }
+  .bund:not(.nat) .bund-knap { grid-row: 1; min-width: 0; max-width: none; padding: 8px 4px; }
+  .bund:not(.nat) .optag { grid-row: 2; grid-column: 1 / -1; justify-self: center; margin-top: 0; }
+}
+/* Endnu smallere (iPhone SE med 200 % tekst): ordene kan ikke være der. Kun ikonerne vises; knappernes navn er det samme. */
+@media (max-width: 179px) {
+  .bund:not(.nat) .bund-knap { position: relative; min-height: 64px; }
+  .bund:not(.nat) .bund-knap svg { width: 30px; height: 30px; }
+  .bund:not(.nat) .bund-tekst { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 
 .optag {
   flex: none;
@@ -272,7 +300,7 @@ button svg { width: 26px; height: 26px; }
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(var(--optag-str) + 32px + var(--kant-bund));
+  bottom: calc(var(--optag-str) + 32px + var(--bund-ekstra) + var(--kant-bund));
   z-index: 2;
   display: flex;
   justify-content: center;
@@ -387,7 +415,8 @@ input[type="file"] { font: inherit; }
 
 .hjaelp svg { width: 24px; height: 24px; color: var(--tone-tekst); }
 .hjaelp p { font-size: 18px; }
-.hjaelp div { display: flex; flex-direction: column; gap: 6px; }
+/* Et langt ord deles hellere end at rage ud over kanten, når skærmen er meget smal. */
+.hjaelp div { display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: break-word; }
 
 /* Login */
 
@@ -858,7 +887,7 @@ input[type="file"] { font: inherit; }
 }
 
 /* På forsiden står Fortryd-bjælken over bundlinjen, så Optag, Tidligere og Upload stadig kan trykkes. */
-body:has(.bund) .toast { bottom: calc(var(--optag-str) + 32px + var(--kant-bund)); }
+body:has(.bund) .toast { bottom: calc(var(--optag-str) + 32px + var(--bund-ekstra) + var(--kant-bund)); }
 
 /* Flere lydfiler: en liste, der kan ordnes, før filerne bliver til én note. Kun transform animeres (FLIP i app.js). */
 .fil-liste { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; padding: 0; list-style: none; }

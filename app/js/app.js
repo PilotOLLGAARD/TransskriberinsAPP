@@ -1210,9 +1210,10 @@ function bundlinje() {
   return h(
     'div',
     { klasse: 'bund' },
-    h('button', { type: 'button', klasse: 'bund-knap', 'aria-label': 'Tidligere optagelser', vedTryk: aabnTidligere }, ikon('liste'), 'Tidligere'),
+    // Teksten står i sit eget felt, så den kan skjules på en meget smal skærm. Knappernes navn er det samme.
+    h('button', { type: 'button', klasse: 'bund-knap', 'aria-label': 'Tidligere optagelser', vedTryk: aabnTidligere }, ikon('liste'), h('span', { klasse: 'bund-tekst' }, 'Tidligere')),
     h('button', { klasse: 'optag', vedTryk: optag, disabled: spaerret }, ikon('mikrofon'), 'Optag'),
-    h('button', { type: 'button', klasse: 'bund-knap', vedTryk: vaelgFil, disabled: spaerret }, ikon('upload'), 'Upload lydfil'),
+    h('button', { type: 'button', klasse: 'bund-knap', 'aria-label': 'Upload lydfil', vedTryk: vaelgFil, disabled: spaerret }, ikon('upload'), h('span', { klasse: 'bund-tekst' }, 'Upload lydfil')),
   );
 }
 
