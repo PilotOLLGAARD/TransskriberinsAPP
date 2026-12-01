@@ -112,19 +112,41 @@ const KOERSLER = {
   '3t-b': () => ({ app: true, dele: [lavFil('lang-3t-b', 180, 77)] }),
   '2t30': () => ({ app: true, dele: [lavFil('lang-2t30', 150, 66)] }),
   tre: () => ({ app: true, dele: [lavFil('tre-a', 60, 81), lavFil('tre-b', 60, 82, 'mp3'), lavFil('tre-c', 60, 83)], filnavne: ['Møde_del1.m4a', 'Møde_del2.mp3', 'Møde_del3.m4a'] }),
+  // Tid pr. trin for almindelige længder (december 2026): 5 og 20 min. sendes hele i ét kald, 60 min. i bidder.
+  '5m': () => ({ app: true, dele: [lavFil('trin-5m', 5, 91)] }),
+  '20m': () => ({ app: true, dele: [lavFil('trin-20m', 20, 92)] }),
+  '60m': () => ({ app: true, dele: [lavFil('trin-60m', 60, 93)] }),
 };
 
 // Serveren, som på Cloud Run, med falsk login og optælling af tokens pr. model
 
 const kontekst = new AsyncLocalStorage();
+/** Hvilket trin et kald til Google er. */
+function trinFor(url, v) {
+  const u = String(url);
+  const metode = v?.method ?? 'GET';
+  if (u.includes('/upload/v1beta/files') && !u.includes('upload_id')) return 'google-upload-start';
+  if (u.includes('upload_id')) return 'google-upload';
+  if (metode === 'DELETE') return 'google-slet';
+  if (u.includes('/v1beta/files')) return 'google-fil-klar';
+  return String(v?.body ?? '').includes('"audio"') ? 'transskription' : 'referat';
+}
+
 function maaltHent(hent) {
   return async (url, v) => {
+    const t0 = Date.now();
     const s = await hent(url, v);
     const maal = kontekst.getStore();
+    // Tiden til svaret er kommet (for upload: til Google har taget imod hele lyden).
+    const trin = trinFor(url, v);
+    const svarTid = () => (maal?.trin ?? []).push({ trin, start: t0, ms: Date.now() - t0 });
+    // Svar uden indhold, der læses (upload-start, filens tilstand, sletning), måles, når svaret kommer.
+    if (maal && (!s.json || ['google-upload-start', 'google-fil-klar', 'google-slet'].includes(trin))) { svarTid(); return s; }
     if (!maal || !s.json) return s;
     const json = s.json.bind(s);
     s.json = async () => {
       const j = await json();
+      if (!['google-upload-start', 'google-fil-klar', 'google-slet'].includes(trin)) svarTid();
       const u = j?.usage;
       if (u) {
         const krop = String(v?.body ?? '');
@@ -173,7 +195,7 @@ function falskGemini() {
   };
 }
 const maalPr = new Map();
-const nytMaal = () => ({ flash: { ind: 0, ud: 0 }, transcribe: { ind: 0, ud: 0 } });
+const nytMaal = () => ({ flash: { ind: 0, ud: 0 }, transcribe: { ind: 0, ud: 0 }, trin: [] });
 const usd = (m) => Object.entries(PRIS).reduce((s, [k, p]) => s + (m[k].ind * p.ind + m[k].ud * p.ud) / 1e6, 0);
 
 // Kørslen
@@ -319,22 +341,27 @@ async function koerApp(miljoe, navn, opsaetning) {
     hentNote: async (id) => (noter.has(id) ? JSON.parse(JSON.stringify(noter.get(id))) : null),
     opdaterNote: async (id, felter) => { Object.assign(noter.get(id), felter); },
     lavKilder: async () => new Map(filer.map((f, i) => [i, f.kilde])),
-    hentLyd: async () => new Blob([]),
+    hentLyd: async () => filer[0].kilde.udsnit(0, filer[0].kilde.stoerrelse),
     sletLyd: async () => {},
     alleNoter: async () => [...noter.values()],
   };
   const taelling = { kald: 0, blokeret: 0, tomme: 0, midlertidige: 0, reserve: 0 };
+  const appKald = [];
   const hent = (sti) => (_url, o) => fetch(`${miljoe.adresse}${sti}`, { ...o, headers: { ...o.headers, 'x-testid': navn } });
   let sidsteKrop = null;
   let bidderIalt = 0;
+  const start = Date.now();
   const forloeb = lavForloeb({
     lager,
     login: { hentBevis: async () => miljoe.bevis, brugerMail: () => 'test@example.invalid' },
     sendLyd: async (lyd, m, bevis, meta, _h, v) => {
       taelling.kald++;
       if (meta.reserve) taelling.reserve++;
+      const t0 = Date.now();
+      const kald = { hvad: meta.kunTekst ? 'bid' : 'hel', sek: Math.round((meta.varighedMs ?? 0) / 1000), mb: +(lyd.size / 1e6).toFixed(1), start: t0 - start };
+      appKald.push(kald);
       try {
-        const svar = await sendLyd(lyd, m, bevis, meta, hent('/transskriber'), v);
+        const svar = await sendLyd(lyd, m, bevis, meta, hent('/transskriber'), v).finally(() => { kald.ms = Date.now() - t0; });
         if (!String(svar.tekst || '').trim()) taelling.tomme++;
         return svar;
       } catch (e) {
@@ -343,18 +370,22 @@ async function koerApp(miljoe, navn, opsaetning) {
         throw e;
       }
     },
-    sendReferat: (krop, bevis, _h, v) => { sidsteKrop = krop; return sendReferat(krop, bevis, hent('/referat'), v); },
+    sendReferat: (krop, bevis, _h, v) => {
+      sidsteKrop = krop;
+      const t0 = Date.now();
+      return sendReferat(krop, bevis, hent('/referat'), v).finally(() => appKald.push({ hvad: '/referat', start: t0 - start, ms: Date.now() - t0 }));
+    },
     sendMail: async () => {},
     vedBidder: (_id, f) => { bidderIalt = f.ialt; },
   });
-  const start = Date.now();
   await forloeb.behandl(navn);
   for (const f of filer) f.kilde.luk();
   const n = noter.get(navn);
   const facit = opsaetning.dele.map((d) => d.facit).join(' ');
   const r = {
     navn, sek, status: n.status, fejlType: n.fejlType, ms: Date.now() - start, bidder: bidderIalt, taelling,
-    huller: n.huller ?? 0, mangler: n.mangler, usd: usd(maal), tokens: maal,
+    huller: n.huller ?? 0, mangler: n.mangler, usd: usd(maal), tokens: { flash: maal.flash, transcribe: maal.transcribe },
+    appKald, trin: opsummerTrin(maal.trin, start),
   };
   if (n.tekst) {
     r.wer = wer(facit, n.tekst);
@@ -368,6 +399,19 @@ async function koerApp(miljoe, navn, opsaetning) {
   r.dele = sidsteKrop?.dele;
   if (!process.argv.includes('--falsk')) tilfoejForbrug({ hvad: `lange (app) ${navn}`, usd: r.usd });
   return r;
+}
+
+/** Samlet og længste tid pr. trin hos Google, og hvornår trinnet først startede (s efter start). */
+function opsummerTrin(trin, start) {
+  const ud = {};
+  for (const t of trin) {
+    const o = (ud[t.trin] ??= { antal: 0, sumS: 0, maksS: 0, foersteS: Infinity });
+    o.antal++;
+    o.sumS = +(o.sumS + t.ms / 1000).toFixed(1);
+    o.maksS = Math.max(o.maksS, +(t.ms / 1000).toFixed(1));
+    o.foersteS = Math.min(o.foersteS, +((t.start - start) / 1000).toFixed(1));
+  }
+  return ud;
 }
 
 function maalOvergange(facit, samlet, dele) {
@@ -418,6 +462,8 @@ function findRaekke(ord, raekke) {
       + `${r.usd.toFixed(3)} USD  WER ${r.wer ? (r.wer.rate * 100).toFixed(1) : '-'} %  tal ${r.tal ? `${r.tal.korrekte}/${r.tal.uklart}/${r.tal.forkerte}` : '-'}  `
       + `overgange ${o.length}: tabt ${o.reduce((s, x) => s + (x.tabt ?? 0), 0)}, gentaget ${o.reduce((s, x) => s + (x.gentaget ?? 0), 0)}, ikke fundet ${o.filter((x) => !x.fundet).length}`
       + `${kt ? `  (kontrol ${kt.antal} steder: tabt ${kt.tabt}, gentaget ${kt.gentaget})` : ''}${r.fejl ? `  fejl ${r.fejl}` : ''}`);
+    if (r.trin) for (const [t, o] of Object.entries(r.trin)) console.log(`   ${t.padEnd(20)} ${String(o.antal).padStart(3)} kald  i alt ${o.sumS} s  længste ${o.maksS} s  første efter ${o.foersteS} s`);
+    if (r.appKald) for (const k of r.appKald) console.log(`   app ${k.hvad.padEnd(9)} ${k.sek ? `${k.sek} s lyd, ${k.mb} MB, ` : ''}start ${(k.start / 1000).toFixed(1)} s, varede ${((k.ms ?? 0) / 1000).toFixed(1)} s`);
     fs.writeFileSync(path.join(UD, `${navn}.json`), JSON.stringify({ navn, tid: new Date().toISOString(), resultater }, null, 1));
   }
   miljoe.server.close();
