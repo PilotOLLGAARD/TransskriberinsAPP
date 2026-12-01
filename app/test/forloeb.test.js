@@ -1077,6 +1077,18 @@ test('højst tre bidder sendes ad gangen', async () => {
   assert.equal(s.t.lydKald, 6);
 });
 
+test('antallet ad gangen kan sættes med samtidige (til målinger)', async () => {
+  let nu = 0;
+  let hoejest = 0;
+  const s = opsaet({
+    noter: [LANG], opdeling: falskOpdeling(), bidder: { ...BIDDER_STD, samtidige: 5 },
+    sendLyd: async (lyd) => { nu++; hoejest = Math.max(hoejest, nu); await new Promise((ok) => setTimeout(ok, 5)); nu--; return bidTekst(lyd); },
+  });
+  await s.forloeb.behandl('a');
+  assert.equal(hoejest, 5);
+  assert.equal(s.t.lydKald, 6);
+});
+
 test('en netfejl, der bliver ved, giver Fejlet med net, gemmer de andre, og Prøv igen sender kun de manglende', async () => {
   let fejlet = 0;
   const s = opsaet({

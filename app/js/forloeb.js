@@ -6,7 +6,7 @@ import { BIDDER } from './konfig.js';
 const KAN_BEHANDLES = new Set([STATUS.GEMT, STATUS.FEJL, STATUS.OPTAGER, STATUS.SENDER]);
 // En optagelse, der har gemt lyd for nylig, kan stadig køre i en anden fane.
 const FRISK_MS = 30 * 1000;
-// Højst så mange bidder af en lang optagelse sendes ad gangen.
+// Højst så mange bidder af en lang optagelse sendes ad gangen (bidder.samtidige kan sætte et andet tal til målinger).
 const SAMTIDIGE_BIDDER = 3;
 // Blokeret eller tom bid: mindre bidder på 10 min. (efter en hel bid), derefter 5 min. (efter en på 10 min.).
 const SMAA_TRIN = (bidder) => [bidder.smaaBidMs, bidder.smaaBidMs / 2];
@@ -363,7 +363,7 @@ export function lavForloeb({
         }
       }
     }
-    await Promise.all(Array.from({ length: SAMTIDIGE_BIDDER }, arbejder));
+    await Promise.all(Array.from({ length: bidder.samtidige ?? SAMTIDIGE_BIDDER }, arbejder));
     await skriv.catch(() => {});
     if (signal.aborted) throw Object.assign(new Error('net'), { type: 'net' });
     if (fejl) throw fejl;

@@ -6,6 +6,7 @@
 // Ingen rigtige optagelser. KOSTER PENGE: spørg brugeren først. Stopper selv ved 20 kr. for denne test.
 // Brug: node --env-file=.env scripts/testbaenk/lange.js [--lav] [--kun 1t,2t,3t,to,kontrol] [--navn lange-1]
 //       --lav laver kun testlyden (gratis). --falsk prøver forløbet med falsk Gemini (gratis, måler intet).
+//       Appens bidder kan ændres til målinger: --bid 10 --fra 12 --smaa 5 (minutter) og --samtidige 6.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -179,7 +180,8 @@ async function startServer() {
     }),
     referat: process.argv.includes('--falsk') ? { lav: async ({ titel }) => ({ titel, type: 'moede', kort: false, opsummering: 'Falsk.', hovedpunkter: [], beslutninger: [], opgaver: [], fejlOgMangler: [], maalOgMaengder: [], huskeliste: [], aabneSpoergsmaal: [], renTekst: '' }) } : lavReferat({ noegle, model: 'gemini-3.8-flash', timeoutMs: 50000, hent: maaltHent(hentUdenGraense) }),
     pdf,
-    log: () => {},
+    // Serverens loglinjer (kun koder og tal) pr. kørsel, med tid efter start.
+    log: (o) => { const m = kontekst.getStore(); if (m) (m.log ??= []).push({ s: +((Date.now() - (m.start ?? Date.now())) / 1000).toFixed(1), ...o }); },
   });
   const server = http.createServer((req, res) => kontekst.run(maalPr.get(req.headers['x-testid']), () => handler(req, res)));
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
@@ -351,6 +353,7 @@ async function koerApp(miljoe, navn, opsaetning) {
   let sidsteKrop = null;
   let bidderIalt = 0;
   const start = Date.now();
+  maal.start = start;
   const forloeb = lavForloeb({
     lager,
     login: { hentBevis: async () => miljoe.bevis, brugerMail: () => 'test@example.invalid' },
@@ -365,6 +368,7 @@ async function koerApp(miljoe, navn, opsaetning) {
         if (!String(svar.tekst || '').trim()) taelling.tomme++;
         return svar;
       } catch (e) {
+        kald.fejl = e.type ?? e.message;
         if (e.type === 'blokeret') taelling.blokeret++;
         else taelling.midlertidige++;
         throw e;
@@ -385,7 +389,7 @@ async function koerApp(miljoe, navn, opsaetning) {
   const r = {
     navn, sek, status: n.status, fejlType: n.fejlType, ms: Date.now() - start, bidder: bidderIalt, taelling,
     huller: n.huller ?? 0, mangler: n.mangler, usd: usd(maal), tokens: { flash: maal.flash, transcribe: maal.transcribe },
-    appKald, trin: opsummerTrin(maal.trin, start),
+    appKald, trin: opsummerTrin(maal.trin, start), googleFejl: maal.fejl, log: (maal.log ?? []).filter((l) => l.haendelse !== 'gemini-kald'),
   };
   if (n.tekst) {
     r.wer = wer(facit, n.tekst);
@@ -444,6 +448,10 @@ function findRaekke(ord, raekke) {
   }
   if (!process.env.GEMINI_API_KEY && !process.argv.includes('--falsk')) throw new Error('GEMINI_API_KEY mangler (node --env-file=.env …)');
   const navn = valg('navn', `lange-${new Date().toISOString().slice(0, 10)}`);
+  // Appens indstillinger for bidder (app/js/konfig.js læser __BIDDER__, når forløbet indlæses).
+  const minut = (n) => (valg(n) ? Number(valg(n)) * 60 * 1000 : undefined);
+  const aendret = Object.fromEntries(Object.entries({ bidMs: minut('bid'), delFraMs: minut('fra'), smaaBidMs: minut('smaa'), samtidige: valg('samtidige') && Number(valg('samtidige')) }).filter(([, v]) => v));
+  if (Object.keys(aendret).length) { globalThis.__BIDDER__ = aendret; console.log('Bidder:', JSON.stringify(aendret)); }
   const foer = forbrugIalt();
   const miljoe = await startServer();
   const resultater = [];
@@ -463,7 +471,8 @@ function findRaekke(ord, raekke) {
       + `overgange ${o.length}: tabt ${o.reduce((s, x) => s + (x.tabt ?? 0), 0)}, gentaget ${o.reduce((s, x) => s + (x.gentaget ?? 0), 0)}, ikke fundet ${o.filter((x) => !x.fundet).length}`
       + `${kt ? `  (kontrol ${kt.antal} steder: tabt ${kt.tabt}, gentaget ${kt.gentaget})` : ''}${r.fejl ? `  fejl ${r.fejl}` : ''}`);
     if (r.trin) for (const [t, o] of Object.entries(r.trin)) console.log(`   ${t.padEnd(20)} ${String(o.antal).padStart(3)} kald  i alt ${o.sumS} s  længste ${o.maksS} s  første efter ${o.foersteS} s`);
-    if (r.appKald) for (const k of r.appKald) console.log(`   app ${k.hvad.padEnd(9)} ${k.sek ? `${k.sek} s lyd, ${k.mb} MB, ` : ''}start ${(k.start / 1000).toFixed(1)} s, varede ${((k.ms ?? 0) / 1000).toFixed(1)} s`);
+    if (r.appKald) for (const k of r.appKald) console.log(`   app ${k.hvad.padEnd(9)} ${k.sek ? `${k.sek} s lyd, ${k.mb} MB, ` : ''}start ${(k.start / 1000).toFixed(1)} s, varede ${((k.ms ?? 0) / 1000).toFixed(1)} s${k.fejl ? `  FEJL ${k.fejl}` : ''}`);
+    for (const l of r.log ?? []) if (l.haendelse !== 'afsnit' && l.haendelse !== 'referat-kald') console.log(`   log ${l.s} s ${JSON.stringify(l)}`);
     fs.writeFileSync(path.join(UD, `${navn}.json`), JSON.stringify({ navn, tid: new Date().toISOString(), resultater }, null, 1));
   }
   miljoe.server.close();
