@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { lavReferat, lavPrompt } = require('../src/referat.js');
+const { lavReferat, lavPrompt, SKEMA_INDLEDNING } = require('../src/referat.js');
 const { GeminiFejl } = require('../src/gemini.js');
 
 const NOEGLE = 'hemmelig-testnoegle';
@@ -39,6 +39,9 @@ function lav(hent, ekstra = {}) {
 
 const INPUT = { tekst: 'Vi skal have nyt tag. Peter bestiller tagpap til fredag.', titel: '', varighedSek: 120 };
 const signal = () => new AbortController().signal;
+/** Skemaet, som modellen fik: i prompten (uden tvunget skema) eller i response_format (reserven). */
+const skema = (k) => k.krop.response_format.schema ?? JSON.parse(k.krop.input[0].text.split(`${SKEMA_INDLEDNING}
+`).pop());
 
 test('sender store false og JSON-skema', async () => {
   const { hent, kald } = falskHent();
@@ -48,10 +51,45 @@ test('sender store false og JSON-skema', async () => {
   assert.equal(k.krop.store, false);
   assert.equal(k.krop.model, 'gemini-3.8-flash');
   assert.equal(k.krop.response_format.mime_type, 'application/json');
-  assert.ok(k.krop.response_format.schema.properties.hovedpunkter);
+  assert.ok(skema(k).properties.hovedpunkter);
   assert.equal(k.krop.generation_config.thinking_level, 'low');
   assert.equal(k.valg.headers['x-goog-api-key'], NOEGLE);
   assert.ok(!k.url.includes(NOEGLE));
+});
+
+// Testbænken 2. dec. 2026: et tvunget JSON-skema gjorde referatet ca. 3 gange langsommere (median 15,8 s mod 5,0 s,
+// i drift op til 91 s) uden bedre indhold. Skemaet står derfor i prompten, og det tvungne skema er kun reserve.
+test('første kald beder om JSON uden tvunget skema, og skemaet står sidst i prompten', async () => {
+  const { hent, kald } = falskHent();
+  await lav(hent).lav({ ...INPUT, signal: signal() });
+  assert.equal(kald.length, 1);
+  assert.deepEqual(kald[0].krop.response_format, { type: 'text', mime_type: 'application/json' });
+  const tekst = kald[0].krop.input[0].text;
+  assert.ok(tekst.indexOf('Transskription:') < tekst.indexOf(SKEMA_INDLEDNING), 'skemaet står efter transskriptionen');
+  assert.ok(skema(kald[0]).properties.hovedpunkter);
+  assert.deepEqual(skema(kald[0]).required, Object.keys(skema(kald[0]).properties));
+});
+
+test('ugyldig JSON uden skema: ét nyt kald med tvunget skema, og det referat bruges', async () => {
+  let n = 0;
+  const logs = [];
+  const { hent, kald } = falskHent(() => (n++ === 0
+    ? svar(200, { status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Her er referatet: {' }] }] })
+    : modelSvar(FULDT)));
+  const r = await lav(hent, { log: (o) => logs.push(o) }).lav({ ...INPUT, signal: signal() });
+  assert.equal(kald.length, 2);
+  assert.ok(kald[1].krop.response_format.schema.properties.hovedpunkter);
+  assert.ok(!kald[1].krop.input[0].text.includes(SKEMA_INDLEDNING));
+  assert.equal(r.hovedpunkter[0], 'Taget udskiftes');
+  assert.deepEqual(logs.filter((l) => l.haendelse === 'referat-skema-reserve'), [{ haendelse: 'referat-skema-reserve' }]);
+});
+
+test('JSON, der ikke er et objekt, prøves også med tvunget skema', async () => {
+  let n = 0;
+  const { hent, kald } = falskHent(() => (n++ === 0 ? modelSvar(['ikke', 'et', 'objekt']) : modelSvar(FULDT)));
+  const r = await lav(hent).lav({ ...INPUT, signal: signal() });
+  assert.equal(kald.length, 2);
+  assert.equal(r.titel, 'Møde om tag');
 });
 
 test('prompten indeholder reglerne og transskriptionen', () => {
@@ -64,8 +102,8 @@ test('prompten indeholder reglerne og transskriptionen', () => {
 test('kort tilstand under 30 sekunder', async () => {
   const { hent, kald } = falskHent(() => modelSvar({ titel: 'Note', renTekst: 'Husk søm.' }));
   const r = await lav(hent).lav({ tekst: 'øh husk søm', titel: '', varighedSek: 10, signal: signal() });
-  assert.ok(kald[0].krop.response_format.schema.properties.renTekst);
-  assert.ok(!kald[0].krop.response_format.schema.properties.hovedpunkter);
+  assert.ok(skema(kald[0]).properties.renTekst);
+  assert.ok(!skema(kald[0]).properties.hovedpunkter);
   assert.equal(r.kort, true);
   assert.equal(r.renTekst, 'Husk søm.');
   assert.deepEqual(r.hovedpunkter, []);
@@ -150,7 +188,6 @@ test('400 fra referat-modellen er tjeneste-fejl, ikke en ødelagt optagelse', as
 
 // Referat efter type
 
-const skema = (k) => k.krop.response_format.schema;
 const prompt = (k) => k.krop.input[0].text;
 
 test('fast type: skemaet har kun typens felter og ingen type', async () => {
@@ -427,11 +464,11 @@ const EMNER = [{ tid: '00:00', undertitel: 'Tag og kip' }, { tid: '06:40', under
 test('lang optagelse med tidspunkter: skemaet har emner, og prompten har [mm:ss] foran hvert afsnit', async () => {
   const { hent, kald } = falskHent(() => modelSvar({ ...FULDT, emner: EMNER }));
   await lav(hent).lav({ ...LANG, signal: signal() });
-  const skema = kald[0].krop.response_format.schema;
-  assert.deepEqual(skema.properties.emner.items.properties, { tid: { type: 'string' }, undertitel: { type: 'string' } });
-  assert.ok(skema.required.includes('emner'));
-  const prompt = kald[0].krop.input[0].text;
-  assert.ok(prompt.includes('[00:00] Velkommen til mødet om taget.\n[04:26] Taget er utæt ved kippen.\n[06:40] Facaden'));
+  const s = skema(kald[0]);
+  assert.deepEqual(s.properties.emner.items.properties, { tid: { type: 'string' }, undertitel: { type: 'string' } });
+  assert.ok(s.required.includes('emner'));
+  const p = kald[0].krop.input[0].text;
+  assert.ok(p.includes('[00:00] Velkommen til mødet om taget.\n[04:26] Taget er utæt ved kippen.\n[06:40] Facaden'));
 });
 
 test('prompten om emner: 2-20 emner, tid som i transskriptionen, undertitel kun om det sagte', () => {
@@ -468,7 +505,7 @@ test('tidspunkterne tæller aldrig som sagte tal', async () => {
 test('kort optagelse under 120 s: ingen emner i skemaet og ingen tidspunkter i prompten', async () => {
   const { hent, kald } = falskHent();
   const r = await lav(hent).lav({ ...LANG, varighedSek: 110, signal: signal() });
-  assert.ok(!kald[0].krop.response_format.schema.properties.emner);
+  assert.ok(!skema(kald[0]).properties.emner);
   assert.ok(!kald[0].krop.input[0].text.includes('[04:26]'));
   assert.equal(r.emner, undefined);
 });
@@ -476,21 +513,21 @@ test('kort optagelse under 120 s: ingen emner i skemaet og ingen tidspunkter i p
 test('ukendt varighed: emner kun ved mindst ca. 300 ord', async () => {
   const kort = falskHent();
   await lav(kort.hent).lav({ ...LANG, varighedSek: null, signal: signal() });
-  assert.ok(!kort.kald[0].krop.response_format.schema.properties.emner);
+  assert.ok(!skema(kort.kald[0]).properties.emner);
   const mange = AFSNIT.map((a) => ({ ...a, tekst: `${a.tekst} ${'ord '.repeat(80)}`.trim() }));
   const lang = falskHent(() => modelSvar({ ...FULDT, emner: EMNER }));
   await lav(lang.hent).lav({ tekst: mange.map((a) => a.tekst).join('\n'), afsnit: mange, titel: '', varighedSek: null, signal: signal() });
-  assert.ok(lang.kald[0].krop.response_format.schema.properties.emner);
+  assert.ok(skema(lang.kald[0]).properties.emner);
 });
 
 test('uden tidspunkter (Transcribe eller flere dele): ingen emner', async () => {
   const { hent, kald } = falskHent();
   const r = await lav(hent).lav({ ...INPUT, varighedSek: 900, afsnit: [{ sek: null, tekst: INPUT.tekst }], signal: signal() });
-  assert.ok(!kald[0].krop.response_format.schema.properties.emner);
+  assert.ok(!skema(kald[0]).properties.emner);
   assert.equal(r.emner, undefined);
   const uden = falskHent();
   await lav(uden.hent).lav({ ...INPUT, varighedSek: 900, signal: signal() });
-  assert.ok(!uden.kald[0].krop.response_format.schema.properties.emner);
+  assert.ok(!skema(uden.kald[0]).properties.emner);
 });
 
 test('modellen svarer uden emner: tom liste', async () => {

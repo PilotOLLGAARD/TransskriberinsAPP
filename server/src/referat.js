@@ -17,6 +17,10 @@ const KORT_SEKUNDER = 30;
 const EMNER_MIN_SEKUNDER = 120;
 const EMNER_MIN_ORD = 300;
 const STANDARD_TITEL = 'Optagelse';
+// Skemaet står sidst i prompten, og svaret er JSON uden tvunget skema. Et tvunget skema gjorde referatet ca. 3 gange
+// langsommere (testbænken 2. dec. 2026: median 15,8 s mod 5,0 s, i drift op til 91 s) uden bedre indhold.
+// Kan svaret ikke læses, bestilles det én gang til med tvunget skema.
+const SKEMA_INDLEDNING = 'Svar kun med JSON, der følger dette JSON-skema præcist (alle felter skal være med):';
 // De typer, modellen kan vælge imellem, når brugeren har valgt Automatisk.
 const VALGBARE = TYPER.filter((t) => t !== 'automatisk');
 
@@ -224,7 +228,10 @@ function lavReferat({ noegle, model, timeoutMs, hent = hentUdenGraense, log = ()
       const samlet = AbortSignal.any([signal, AbortSignal.timeout(graense)]);
       // Genforsøg skal kunne vente færdig inden for referatets egen grænse.
       const frist = nu() + graense;
-      try {
+      const prompt = lavPrompt({ tekst: kilde, titel: renTitel, kort, type: valgtType, emner, varighedSek });
+      const skema = lavSkema({ type: valgtType, kort, emner });
+      /** Ét referat fra modellen. tvunget: skemaet håndhæves af Google (langsomt), ellers står det i prompten. */
+      async function bestil(tvunget) {
         // Kroppen er en færdig tekst, så referatet kan sikkert bestilles igen.
         const svar = await medGenforsoeg(() => hent(`${BASE}/v1beta/interactions`, {
           method: 'POST',
@@ -232,8 +239,13 @@ function lavReferat({ noegle, model, timeoutMs, hent = hentUdenGraense, log = ()
           headers: { 'x-goog-api-key': noegle, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             model,
-            input: [{ type: 'text', text: lavPrompt({ tekst: kilde, titel: renTitel, kort, type: valgtType, emner, varighedSek }) }],
-            response_format: { type: 'text', mime_type: 'application/json', schema: lavSkema({ type: valgtType, kort, emner }) },
+            input: [{ type: 'text', text: tvunget ? prompt : `${prompt}
+
+${SKEMA_INDLEDNING}
+${JSON.stringify(skema)}` }],
+            response_format: tvunget
+              ? { type: 'text', mime_type: 'application/json', schema: skema }
+              : { type: 'text', mime_type: 'application/json' },
             generation_config: { thinking_level: 'low' },
             // Ellers gemmes referatet i 55 dage hos Google.
             store: false,
@@ -250,11 +262,21 @@ function lavReferat({ noegle, model, timeoutMs, hent = hentUdenGraense, log = ()
         }
         const krop = await svar.json();
         if (krop.status !== 'completed') throw new GeminiFejl('tjeneste', `referat: status ${krop.status}`, { trin: 'referat' });
+        try {
+          const raa = JSON.parse(udtraekTekst(krop));
+          if (raa && typeof raa === 'object' && !Array.isArray(raa)) return raa;
+        } catch { /* ugyldig JSON */ }
+        throw Object.assign(new GeminiFejl('tjeneste', 'referat: ugyldig JSON', { trin: 'referat' }), { ugyldig: true });
+      }
+      try {
         let raa;
         try {
-          raa = JSON.parse(udtraekTekst(krop));
-        } catch {
-          throw new GeminiFejl('tjeneste', 'referat: ugyldig JSON', { trin: 'referat' });
+          raa = await bestil(false);
+        } catch (e) {
+          // Kun et svar, der ikke kunne læses, bestilles igen med tvunget skema. Andre fejl gives videre som før.
+          if (!(e instanceof GeminiFejl) || !e.ugyldig) throw e;
+          log({ haendelse: 'referat-skema-reserve' });
+          raa = await bestil(true);
         }
         // Hvert tal i referatet skal kunne findes i transskriptionen. Ellers bliver det [uklart].
         // Kilden er teksten uden tidspunkter, så et tidspunkt aldrig tæller som et sagt tal.
@@ -269,4 +291,4 @@ function lavReferat({ noegle, model, timeoutMs, hent = hentUdenGraense, log = ()
   };
 }
 
-module.exports = { lavReferat, lavPrompt };
+module.exports = { lavReferat, lavPrompt, SKEMA_INDLEDNING };
