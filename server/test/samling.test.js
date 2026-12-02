@@ -225,3 +225,67 @@ test('fjernOverlap uden tider: en gentaget sætning langt fra overgangen fjerner
   const ud = [...r.forrige, ...r.naeste].map((a) => a.tekst.split(' ').length).reduce((x, y) => x + y, 0);
   assert.equal(ud, ind, 'ingen ord fjernet');
 });
+
+// En model kan springe en sætning over i overlappet (set 1.-2. dec. 2026: Transcribe som reserve for en blokeret
+// småbid). Klippet må da ikke lægges, så sætningen, kun den anden bid har, forsvinder.
+
+const ordAntal = (r) => [...r.forrige, ...r.naeste].map((a) => a.tekst.split(/\s+/).filter(Boolean).length).reduce((x, y) => x + y, 0);
+
+test('fjernOverlap: en sætning, den forrige bid sprang over i overlappet, bevares fra den næste', () => {
+  const forrige = [{ sek: null, tekst: 'Start af noten. Husk at bestille fliseklæber til badeværelset. Godmorgen, det er projektmøde på byggepladsen i dag. Vi har tre punkter. Det når vi. Første punkt er økonomien, og vi har brugt fire millioner af budgettet. Der er en ekstra regning fra jordentreprenøren.' }];
+  const naeste = [
+    { sek: 1771, tekst: 'Godmorgen, det er projektmøde på byggepladsen i dag. Vi har tre punkter.' },
+    { sek: 1775, tekst: 'Før vi starter, jeg skal gå klokken elleve.' },
+    { sek: 1778, tekst: 'Det når vi. Første punkt er økonomien, og vi har brugt fire millioner af budgettet.' },
+    { sek: 1786, tekst: 'Og vi er cirka halvt færdige.' },
+    { sek: 1790, tekst: 'Der er en ekstraregning fra jordentreprenøren.' },
+    { sek: 1805, tekst: 'Næste punkt er sikkerheden.' },
+  ];
+  const tekst = alt(fjernOverlap(forrige, naeste, { naesteStartSek: 1770, overlapSek: 30 }));
+  assert.equal(tael(tekst, 'jeg skal gå klokken elleve'), 1, tekst);
+  assert.equal(tael(tekst, 'Godmorgen'), 1, tekst);
+  assert.equal(tael(tekst, 'fire millioner'), 1, tekst);
+  assert.match(tekst, /^Start af noten\. Husk at bestille fliseklæber til badeværelset\./);
+  assert.match(tekst, /Næste punkt er sikkerheden\.$/);
+});
+
+test('fjernOverlap: en sætning, den næste bid sprang over i overlappet, bevares fra den forrige', () => {
+  const forrige = [
+    { sek: 1700, tekst: 'Start af noten.' },
+    { sek: 1771, tekst: 'Godmorgen, det er projektmøde på byggepladsen i dag. Vi har tre punkter.' },
+    { sek: 1775, tekst: 'Det når vi. Første punkt er økonomien, og vi har brugt fire millioner af budgettet.' },
+    { sek: 1784, tekst: 'Før vi går videre, jeg skal gå klokken elleve.' },
+    { sek: 1790, tekst: 'Der er en ekstraregning fra jordentreprenøren, og den er ikke godkendt endnu.' },
+  ];
+  const naeste = [{ sek: null, tekst: 'Godmorgen, det er projektmøde på byggepladsen i dag. Vi har tre punkter. Det når vi. Første punkt er økonomien, og vi har brugt fire millioner af budgettet. Der er en ekstraregning fra jordentreprenøren, og den er ikke godkendt endnu. Næste punkt er sikkerheden.' }];
+  const tekst = alt(fjernOverlap(forrige, naeste, { naesteStartSek: 1770, overlapSek: 30 }));
+  assert.equal(tael(tekst, 'jeg skal gå klokken elleve'), 1, tekst);
+  assert.equal(tael(tekst, 'Godmorgen'), 1, tekst);
+  assert.equal(tael(tekst, 'ekstraregning'), 1, tekst);
+  assert.match(tekst, /^Start af noten\./);
+  assert.match(tekst, /Næste punkt er sikkerheden\.$/);
+});
+
+test('fjernOverlap: to ens bidder giver præcis den forrige plus det nye, ingen ord tabt eller gentaget', () => {
+  const faelles = 'Godmorgen, det er projektmøde på byggepladsen i dag. Vi har tre punkter. Det når vi. Første punkt er økonomien.';
+  const forrige = [{ sek: 1700, tekst: 'Start af noten.' }, { sek: 1771, tekst: faelles }];
+  const naeste = [{ sek: 1771, tekst: faelles }, { sek: 1805, tekst: 'Næste punkt er sikkerheden.' }];
+  const r = fjernOverlap(forrige, naeste, { naesteStartSek: 1770, overlapSek: 30 });
+  assert.equal(tael(alt(r), 'Godmorgen'), 1);
+  assert.equal(ordAntal(r), 3 + faelles.split(' ').length + 4);
+});
+
+test('fjernOverlap: noget skrevet på to måder i overlappet flytter ikke klippet', () => {
+  const forrige = [
+    { sek: 1700, tekst: 'Start af noten.' },
+    { sek: 1772, tekst: 'Vi skal bruge skruer, søm, beslag osv. fra trælasten i morgen tidlig inden klokken syv om morgenen.' },
+  ];
+  const naeste = [
+    { sek: 1771, tekst: 'Vi skal bruge skruer, søm, beslag og så videre fra trælasten i morgen tidlig inden klokken syv om morgenen.' },
+    { sek: 1805, tekst: 'Næste punkt.' },
+  ];
+  const tekst = alt(fjernOverlap(forrige, naeste, { naesteStartSek: 1770, overlapSek: 30 }));
+  assert.match(tekst, /beslag osv\. fra trælasten/);
+  assert.equal(tael(tekst, 'og så videre'), 0, tekst);
+  assert.equal(tael(tekst, 'skruer'), 1, tekst);
+});

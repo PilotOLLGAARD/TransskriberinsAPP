@@ -20,6 +20,8 @@ const MIN_FAELLES_ORD = 6;
 const ORD_PR_SEK = 3;
 const MIN_ENS_ORD = 8;
 const MIN_ENS_ANDEL = 0.7;
+// En sætning, den ene bid har sprunget over i overlappet: mindst så mange ord, som den anden bid ikke har.
+const OVERSPRUNGET_ORD = 3;
 
 const ordAf = (tekst) => String(tekst).split(/\s+/).filter(Boolean);
 const normaliser = (ord) => ord.toLocaleLowerCase('da-DK').replace(/[^\p{L}\p{N}]/gu, '');
@@ -95,9 +97,71 @@ function faellesRaekke(hale, hoved, midte) {
   return bedst;
 }
 
+/** Ordjustering (længste fælles delfølge) af to ordlister: trin 'm' (ens ord), 'h' (kun i a) og 'n' (kun i b). */
+function juster(a, b, ai0, bj0) {
+  const B = b.length + 1;
+  const L = new Uint16Array((a.length + 1) * B);
+  const ens = (x, y) => Boolean(a[x].n) && a[x].n === b[y].n;
+  for (let x = a.length - 1; x >= 0; x--) {
+    for (let y = b.length - 1; y >= 0; y--) {
+      L[x * B + y] = ens(x, y) ? L[(x + 1) * B + y + 1] + 1 : Math.max(L[(x + 1) * B + y], L[x * B + y + 1]);
+    }
+  }
+  const trin = [];
+  let x = 0;
+  let y = 0;
+  while (x < a.length || y < b.length) {
+    if (x < a.length && y < b.length && ens(x, y)) trin.push({ t: 'm', i: ai0 + x++, j: bj0 + y++ });
+    else if (y >= b.length || (x < a.length && L[(x + 1) * B + y] >= L[x * B + y + 1])) trin.push({ t: 'h', i: ai0 + x++ });
+    else trin.push({ t: 'n', j: bj0 + y++ });
+  }
+  return trin;
+}
+
+/**
+ * Hvor overlappet klippes. Ankeret er den fundne fælles række. Har den ene bid sprunget en sætning over i overlappet
+ * (set med Transcribe som reserve), kan klippet ved ankeret tabe ord, kun den anden bid har: den næste bids ord før
+ * klippet og den forriges ord efter. Så flyttes klippet til en anden fælles række på mindst 6 ord på samme
+ * ordjustering, hvis det taber færre ord. Ved lige mange bruges ankeret.
+ */
+function bedsteKlip(hale, hoved, anker) {
+  const trin = [
+    ...juster(hale.slice(0, anker.i), hoved.slice(0, anker.j), 0, 0),
+    ...juster(hale.slice(anker.i), hoved.slice(anker.j), anker.i, anker.j),
+  ];
+  const ankerK = trin.findIndex((s) => s.t === 'm' && s.i === anker.i && s.j === anker.j);
+  if (ankerK < 0) return anker;
+  // Kun en oversprunget sætning tæller: et hul mellem ens ord, hvor den ene bid har mindst 3 ord og den anden ingen.
+  // Noget skrevet på to måder (fx "osv." og "og så videre") flytter aldrig klippet; så er klippet som før.
+  const taeller = new Array(trin.length).fill(false);
+  for (let s = 0; s < trin.length;) {
+    if (trin[s].t === 'm') { s++; continue; }
+    let e = s;
+    while (e < trin.length && trin[e].t !== 'm') e++;
+    const h = trin.slice(s, e).filter((x) => x.t === 'h').length;
+    const n = e - s - h;
+    for (let k = s; k < e; k++) taeller[k] = trin[k].t === 'h' ? h >= OVERSPRUNGET_ORD && n === 0 : n >= OVERSPRUNGET_ORD && h === 0;
+    s = e;
+  }
+  // tabt(k) = oversprungne ord kun i den næste bid før klippet + kun i den forrige bid efter klippet.
+  const nFoer = [0];
+  trin.forEach((s, k) => nFoer.push(nFoer.at(-1) + (s.t === 'n' && taeller[k] ? 1 : 0)));
+  const hEfter = new Array(trin.length + 1).fill(0);
+  for (let k = trin.length - 1; k >= 0; k--) hEfter[k] = hEfter[k + 1] + (trin[k].t === 'h' && taeller[k] ? 1 : 0);
+  const tabt = (k) => nFoer[k] + hEfter[k];
+  let bedst = ankerK;
+  let loebende = 0;
+  for (let k = trin.length - 1; k >= 0; k--) {
+    loebende = trin[k].t === 'm' ? loebende + 1 : 0;
+    if (loebende >= MIN_FAELLES_ORD && tabt(k) < tabt(bedst)) bedst = k;
+  }
+  return { i: trin[bedst].i, j: trin[bedst].j };
+}
+
 /**
  * Fjerner overlappet mellem to bidder. Tiderne er globale (sekunder fra optagelsens start), eller null.
- * Findes en fælles række på mindst 6 ord, klippes ved dens start. Ellers, når begge har tider, ved overlappets midte.
+ * Findes en fælles række på mindst 6 ord, klippes ved dens start (eller ved en anden fælles række, hvis den ene bid
+ * sprang en sætning over, se bedsteKlip). Ellers, når begge har tider, ved overlappets midte.
  * Uden tider og uden fælles række beholdes begge.
  */
 function fjernOverlap(forrige, naeste, { naesteStartSek, overlapSek }) {
@@ -109,9 +173,10 @@ function fjernOverlap(forrige, naeste, { naesteStartSek, overlapSek }) {
   const hale = vindue(forrige, { fraSlut: true, graense: naesteStartSek - MARGEN_SEK }).slice(-maks);
   const hoved = vindue(naeste, { fraSlut: false, graense: naesteStartSek + overlapSek + MARGEN_SEK }).slice(0, maks);
   // Først en ens række på 6 ord, ellers en omtrentlig (to modeller eller to forsøg skriver overlappet lidt forskelligt).
-  const fund = faellesRaekke(hale, hoved, midte) ?? lignendeRaekke(hale, hoved, overlapSek);
+  const anker = faellesRaekke(hale, hoved, midte) ?? lignendeRaekke(hale, hoved, overlapSek);
 
-  if (fund) {
+  if (anker) {
+    const fund = bedsteKlip(hale, hoved, anker);
     const skaer = hale[fund.i];
     const start = hoved[fund.j];
     const rest = ordAf(forrige[skaer.ai].tekst).slice(0, skaer.wi).join(' ');
