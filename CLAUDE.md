@@ -46,6 +46,8 @@ iPhone/Android-PWA (`app/`, ren HTML/JS uden build, GitHub Pages) → server (`s
 | `app/js/forloeb.js` | Navngiv og send. En hel optagelse, Google afviser (422: kan ikke bruge lyden, eller filteret), prøves straks i småbidder på 10 og 5 min., så én dårlig del ikke stopper referatet (fejlen 30. nov. 2026); Prøv igen sender aldrig hele filen igen. Bidder (højst 3 ad gangen, hver tekst gemmes straks; en blokeret, tom eller hullet bid (spring på over 2 min. i Flashs tider og under 60 ord/min.) prøves som 10- og 5-min.-bidder og derefter med den anden model; Flashs betalte tekst bevares, hvis reserven fejler; midlertidige fejl ventes ud 20 og 60 s), flere dele og filer, genforsøg, genstart, Send referat igen, Slet med Fortryd, oprydning efter 7 dage. Lyd slettes kun ved 202 eller Slet |
 | `app/js/feedback.js` | Feedback til rw@ollgaard.dk: ren tekst (højst 2.000 tegn), app-version og telefontype. Gemmes i en kø på telefonen og fjernes først ved 202; sendes igen, når nettet eller login er tilbage |
 | `app/js/app.js` | Kun brugerflade |
+| `app/js/vaagen.js` | Holder skærmen tændt, mens et referat sendes (Wake Lock), og tager låsen igen, når appen kommer frem. Kaster aldrig |
+| `app/js/ventetid.js` | Anslået ventetid på trin-skærmen ("Ca. 1 minut tilbage – lad appen være åben"), ud fra længde og størrelse og testbænken 2. dec. 2026 |
 | `app/js/lydkurve.js` | Lydkurven på optageskærmen: måler lyden på optagelsens egen strøm og tegner søjler. Kaster aldrig |
 | `app/js/tilbage.js` | Telefonens tilbage (Android-knappen og swipe) går ét skridt tilbage i appen. Går aldrig selv tilbage ud fra en gammel historik |
 | `scripts/lokal.js` | Lokal server med falsk login, falsk Gemini og falsk referat. Rigtig handler og PDF |

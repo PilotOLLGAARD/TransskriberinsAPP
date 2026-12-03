@@ -251,6 +251,71 @@ for (const [bredde, hoejde] of [[320, 568], [375, 667], [390, 844], [412, 915]])
   }
 }
 
+/** Linjeskift i overskriften "Transskribering": tegnene, hvor en ny linje begynder. */
+const titelSkift = (side) => side.locator('h1.titel').first().evaluate((h1) => {
+  const tekst = h1.firstChild;
+  const r = document.createRange();
+  const skift = [];
+  let top = null;
+  for (let i = 0; i < tekst.length; i++) {
+    r.setStart(tekst, i);
+    r.setEnd(tekst, i + 1);
+    // Det sidste felt: efter en blød bindestreg giver Chromium også bindestregens felt på linjen før.
+    const rect = [...r.getClientRects()].filter((x) => x.width > 0).at(-1);
+    if (!rect) continue;
+    if (top !== null && rect.top > top + 2) skift.push(tekst.data.slice(0, i).replace(/­/g, ''));
+    top = rect.top;
+  }
+  return skift;
+});
+
+for (const [bredde, hoejde] of [[320, 568], [375, 667], [390, 844], [412, 915]]) {
+  for (const zoom of [1, 2]) {
+    test(`overskriften deles aldrig midt i ordet på ${bredde} x ${hoejde} med ${zoom * 100} % tekst`, async () => {
+      const viewport = { width: Math.round(bredde / zoom), height: Math.round(hoejde / zoom) };
+      const { kontekst, side } = await nyTelefon(miljoe, { viewport, deviceScaleFactor: 2 * zoom });
+      await logInd(side);
+      await side.evaluate(() => { document.body.style.fontFamily = 'Arial, "Liberation Sans", sans-serif'; });
+      await side.waitForTimeout(100);
+      const skift = await titelSkift(side);
+      // Højst én deling, og kun ved stavelsen med bindestreg: "Trans-skribering".
+      assert.ok(skift.length === 0 || (skift.length === 1 && skift[0] === 'Trans'), `delt efter ${JSON.stringify(skift)}`);
+      const fontStr = parseFloat(await stil(side, 'h1.titel', 'fontSize'));
+      assert.ok(fontStr >= 22, `overskriften er ${fontStr} px`);
+      await kontekst.close();
+    });
+  }
+}
+
+// Under afsendelsen: skærmen holdes tændt, og ventetiden står der
+
+test('mens referatet laves, holdes skærmen tændt, og ventetiden står der; bagefter slippes låsen', async () => {
+  const { kontekst, side } = await nyTelefon(miljoe);
+  // Tæller skærmlåse oven på testens falske skærmlås.
+  await kontekst.addInitScript(() => {
+    if (!navigator.wakeLock) return;
+    const anmod = navigator.wakeLock.request.bind(navigator.wakeLock);
+    window.laase = [];
+    navigator.wakeLock.request = async (...a) => { const l = await anmod(...a); window.laase.push(l); return l; };
+  });
+  await logInd(side);
+  await saetNaesteFejl(miljoe, 'langsom');
+  await knap(side, 'Optag').click();
+  await knap(side, 'Stop').waitFor();
+  await side.waitForTimeout(800);
+  await knap(side, 'Stop').click();
+  await navngiv(side, 'Ventetid');
+  await vis(side, 'tilbage – lad appen være åben');
+  const tekst = await side.locator('#tilbage').textContent();
+  assert.match(tekst, /^(Under 1 minut|Ca\. \d+ minut(ter)?) tilbage$/);
+  assert.ok(await side.evaluate(() => window.laase.some((l) => !l.released)), 'skærmen holdes ikke tændt under afsendelsen');
+  await vis(side, SENDT, 20000);
+  await side.waitForTimeout(300);
+  assert.ok(await side.evaluate(() => window.laase.length > 0 && window.laase.every((l) => l.released)), 'skærmlåsen blev ikke sluppet');
+  assert.equal(await side.locator('#tilbage').count(), 0);
+  await kontekst.close();
+});
+
 // Optageskærmen
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 647 }, { width: 320, height: 568 }]) {

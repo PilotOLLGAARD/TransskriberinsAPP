@@ -39,7 +39,9 @@ const FILER = [
   'js/tilstand.js',
   'js/transskribering.js',
   'js/typer.js',
+  'js/vaagen.js',
   'js/vendor/msal-browser.min.js',
+  'js/ventetid.js',
 ];
 
 // En lydfil fra del-menuen på Android ligger her, til appen har gemt den i sit eget lager.

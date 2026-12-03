@@ -1100,7 +1100,8 @@ test('efter Send vises trinene, og til sidst at referatet er sendt til mailadres
   await optag(side, { titel: 'Trin' });
   await vis(side, 'Optagelsen er gemt');
   await vis(side, 'Sendes til test@ollgaard.dk');
-  await vis(side, 'Hold appen åben, til referatet er sendt.');
+  // Ventetiden står i stedet for "Hold appen åben, til referatet er sendt." (3. dec. 2026).
+  await vis(side, 'tilbage – lad appen være åben');
   await vis(side, SENDT);
   assert.equal(await side.getByText('Referatet er lavet').count(), 1);
   await knap(side, 'Ny optagelse').click();

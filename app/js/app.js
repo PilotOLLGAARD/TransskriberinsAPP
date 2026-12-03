@@ -18,6 +18,8 @@ import { lavTilbage } from './tilbage.js';
 import { FORTRYD_MS, STATUS, slettesOm } from './tilstand.js';
 import { sendLyd, sendReferat } from './transskribering.js';
 import { typeNavn } from './typer.js';
+import { lavVaagen } from './vaagen.js';
+import { anslaaetSek, tilbageTekst } from './ventetid.js';
 
 const EFTER_LOGIN = 'efterLogin';
 const notifikationer = lavNotifikationer();
@@ -54,6 +56,10 @@ const optager = lavOptager({
   },
 });
 const kurve = lavLydkurve();
+// Appens navn som overskrift. Den bløde bindestreg lader ordet dele sig som "Trans-skribering" ved meget stor tekst.
+const APP_NAVN = 'Trans­skribering';
+// Holder skærmen tændt, mens et referat sendes (app/js/vaagen.js).
+const vaagen = lavVaagen();
 
 const app = document.getElementById('app');
 // Statuslinjens farve: én pr. tilstand på telefonen. Optageskærmen er mørk i begge.
@@ -86,6 +92,7 @@ const t = {
   gemmerFil: false, // en valgt lydfil kontrolleres og gemmes på telefonen
   upload: new Map(), // id → { sendt, ialt } i bytes, mens lyden sendes. Kun i hukommelsen.
   trinTegnet: new Map(), // id → de trin, der allerede er vist som færdige, så fluebenet kun tegnes én gang
+  startet: new Map(), // id → hvornår brugeren trykkede Send (eller Prøv igen), til ventetiden på trin-skærmen
 };
 
 let urTimer = null;
@@ -541,6 +548,7 @@ function uploadTrin(id) {
 
 async function efterAfsendelse(id) {
   t.upload.delete(id);
+  t.startet.delete(id);
   t.bidder.delete(id);
   const note = forloeb.medUgemt(await lager.hentNote(id));
   if (note?.status === STATUS.SENDT) t.besked = { tekst: `Referatet er sendt til ${login.brugerMail()}.`, type: 'ok' };
@@ -571,6 +579,7 @@ function afsendelseIGang() {
 /** Laver referatet, hvis det mangler, og mailer det. Bruges af Prøv igen og Send igen. */
 async function behandlOgSend(id) {
   t.igang.add(id);
+  t.startet.set(id, Date.now());
   t.upload.delete(id);
   t.besked = null;
   await opdater().catch(() => {});
@@ -589,6 +598,7 @@ async function navngivOgSend(id, titel) {
   t.navnUdkast = null;
   t.besked = null;
   t.igang.add(id);
+  t.startet.set(id, Date.now());
   t.upload.delete(id);
   await opdater().catch(() => {});
   try {
@@ -1172,7 +1182,7 @@ function skaermLogin() {
         'div',
         { klasse: 'login-midte' },
         ordmaerke(),
-        h('h1', {}, 'Transskribering'),
+        h('h1', { klasse: 'app-navn' }, APP_NAVN),
         h('p', { klasse: 'undertitel' }, 'Indtal noter, møder og påmindelser. Du får et referat på din egen mail.'),
         beskedElement(),
       ),
@@ -1233,7 +1243,7 @@ function skaermStart() {
       ordmaerke(),
       h('button', { klasse: 'top-knap', vedTryk: aabnInformation }, ikon('info'), 'Information'),
     ),
-    h('h1', { klasse: 'titel' }, 'Transskribering'),
+    h('h1', { klasse: 'titel app-navn' }, APP_NAVN),
     beskedElement(),
     // Er man ikke logget ind, står det i stedet for introen.
     loginBoks() ?? h('p', { klasse: 'intro' }, 'Indtal noter, møder og påmindelser. Du får referatet i Word på mail.'),
@@ -1280,6 +1290,37 @@ function trinPunkt(tilstand, titel, tekst, egenskaber = {}, ekstra = null) {
     h('span', { klasse: 'trin-ikon', 'aria-hidden': 'true' }, tegnet),
     h('div', {}, h('p', { klasse: 'trin-titel' }, titel), tekst ? h('p', { klasse: 'trin-tekst' }, tekst) : null, ekstra),
   );
+}
+
+/**
+ * Anslået ventetid for noten, som tekst ("Ca. 1 minut tilbage"), eller null, når den ikke kan anslås
+ * (ukendt længde, eller afsendelsen blev ikke startet her).
+ */
+function ventetid(note) {
+  const startet = t.startet.get(note.id);
+  const ialt = anslaaetSek({ varighedMs: note.varighedMs, bytes: note.bytes });
+  if (!startet || ialt === null) return null;
+  let rest = ialt - (Date.now() - startet) / 1000;
+  // Mailen sendes på få sekunder.
+  if (fase(note) === 3) rest = Math.min(rest, 20);
+  return tilbageTekst(rest);
+}
+
+/** Ventetiden rettes hvert 5. s uden at tegne skærmen om, så spinnerne ikke starter forfra. */
+let ventetidUr = null;
+function holdVentetidOpdateret() {
+  const felt = document.getElementById('tilbage');
+  if (!felt) {
+    clearInterval(ventetidUr);
+    ventetidUr = null;
+    return;
+  }
+  ventetidUr ??= setInterval(() => {
+    const el = document.getElementById('tilbage');
+    const note = t.noter.find((n) => n.id === t.fremdriftNote);
+    const tekst = note && ventetid(note);
+    if (el && tekst) el.textContent = tekst;
+  }, 5000);
 }
 
 /** Hvor langt noten er: 1 sender lyden, 2 laver referatet, 3 sender mailen, 4 færdig. */
@@ -1350,9 +1391,13 @@ function skaermFremdrift() {
       knap('Ny optagelse', tilForsiden, { ikonNavn: 'mikrofon' }),
     ];
   } else {
+    const tid = t.igang.has(note.id) ? ventetid(note) : null;
     nederst = [
       h('p', { klasse: 'mail-linje' }, 'Sendes til ', h('strong', {}, mail)),
-      h('div', { klasse: 'info' }, ikon('info'), h('span', {}, 'Hold appen åben, til referatet er sendt. Lukker du den, får du en besked og kan sende igen bagefter.')),
+      tid
+        // Tiden står først og fremhævet. Den rettes hvert 5. s (holdVentetidOpdateret) og læses ikke op hver gang.
+        ? h('div', { klasse: 'info ventetid' }, ikon('ur'), h('span', {}, h('strong', { id: 'tilbage', 'aria-live': 'off' }, tid), ' – lad appen være åben. Skærmen holdes tændt imens. Lukker du den, får du en besked og kan sende igen bagefter.'))
+        : h('div', { klasse: 'info' }, ikon('info'), h('span', {}, 'Hold appen åben, til referatet er sendt. Lukker du den, får du en besked og kan sende igen bagefter.')),
       // En ny optagelse kan startes, mens referatet laves. Appen er stadig åben.
       knap('Ny optagelse', tilForsiden, { klasse: 'hvid', ikonNavn: 'mikrofon' }),
     ];
@@ -1907,6 +1952,9 @@ function tegn() {
   }
   // Hver underskærm ligger et skridt inde i historikken, så telefonens tilbage fører hertil og ikke ud af appen.
   tilbageStyring.synk(t.visning, t.fraVisning);
+  // Skærmen holdes tændt, mens et referat sendes. Kaster aldrig.
+  vaagen.saet(afsendelseIGang());
+  holdVentetidOpdateret();
   // Tastaturet åbnes med det samme, så navnet kan skrives med én hånd.
   if (t.visning === 'navn') document.getElementById('titel')?.focus();
   else if (markering) {
@@ -1979,6 +2027,8 @@ document.addEventListener('visibilitychange', () => {
   // Appen viser selv, hvordan det står. Gamle notifikationer om den fjernes.
   if (document.visibilityState === 'visible') {
     fejletVist = false;
+    // Telefonen slipper skærmlåsen, når appen skjules. Sendes der stadig, tages den igen.
+    vaagen.igen();
     notifikationer.luk();
     // Brugeren kan have slået notifikationer til i telefonens indstillinger.
     if (t.visning === 'information') tegn();

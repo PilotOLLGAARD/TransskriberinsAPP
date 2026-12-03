@@ -149,7 +149,12 @@ picture { display: block; flex: none; }
 .top-knap svg { width: 22px; height: 22px; }
 /* Meget smal skærm (stor tekst eller zoom): et ord, der er længere end linjen, deles i stedet for at rage ud over kanten.
    Allersmallest (iPhone SE med 200 % tekst) kun ordet i knappen, så den kan være der. */
-@media (max-width: 319px) { body { overflow-wrap: anywhere; } }
+@media (max-width: 319px) {
+  body { overflow-wrap: anywhere; }
+  /* Appens navn (34 px) er bredere end en meget smal skærm. Lidt mindre skrift, og ellers deles det ved den bløde
+     bindestreg ("Trans-skribering"), ikke midt i en stavelse. */
+  h1.app-navn { font-size: max(22px, min(34px, 11.5vw)); overflow-wrap: normal; -webkit-hyphens: manual; hyphens: manual; }
+}
 @media (max-width: 179px) { .top-knap svg { display: none; } }
 
 .titel { margin: 18px 0 6px; overflow-wrap: anywhere; }
@@ -750,6 +755,8 @@ input[type="file"] { font: inherit; }
 .mail-linje strong { color: var(--blaek); overflow-wrap: anywhere; }
 .info { display: flex; gap: 12px; margin-top: 16px; padding: 16px; border-radius: var(--radius); color: var(--tone-tekst); background: var(--tone); font-size: 18px; font-weight: 550; }
 .info svg { width: 24px; height: 24px; margin-top: 1px; }
+/* Ventetiden under afsendelsen: tiden står fremhævet og med faste cifre, så teksten ikke hopper, når den rettes. */
+.ventetid strong { font-weight: 700; font-variant-numeric: tabular-nums; }
 .mail-linje + button, .info + button { margin-top: 20px; }
 /* Knapperne nederst på trin-skærmen, inden for tommelfingeren. */
 .trin-bund { display: flex; flex-direction: column; margin-top: auto; padding-top: 20px; }
