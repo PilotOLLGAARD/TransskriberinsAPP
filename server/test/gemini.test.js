@@ -1091,9 +1091,9 @@ test('efter en blokering ventes 429 kun ud for lyd, Transcribe kan klare (ikke l
 // Googles besked logges aldrig, så grunden kunne ikke ses. Nu får fejlen en fast kode, der kan logges.
 test('Googles grund til en 400 bliver en fast kode, aldrig beskeden', async () => {
   const tilfaelde = [
-    ['The File files/abc is not in an ACTIVE state and usage is not allowed. HEMMELIG', 'fil-ikke-klar'],
-    ['Unable to process input audio HEMMELIG', 'lyd'],
-    ['Request contains an invalid argument. HEMMELIG', 'andet'],
+    ['The File files/abc is not in an ACTIVE state and usage is not allowed. "HEMMELIG"', 'fil-ikke-klar'],
+    ['Unable to process input audio \'HEMMELIG\' fra HEMMELIG@ollgaard.dk', 'lyd'],
+    ['Request contains an invalid argument. https://HEMMELIG.example/x', 'andet'],
     ['The input token count (1200000) exceeds the maximum number of tokens allowed', 'tokens'],
   ];
   for (const [besked, grund] of tilfaelde) {
@@ -1106,6 +1106,29 @@ test('Googles grund til en 400 bliver en fast kode, aldrig beskeden', async () =
       return true;
     });
   }
+});
+
+// Fejl i produktion 15. dec. 2026: igen 400 med grunden lyd. Brugeren vil se Googles egen besked i loggen,
+// men aldrig lyd, tekst, titler eller mailadresser.
+test('Googles besked ved 400 følger med fejlen, renset for citeret tekst, mails, nøgler og adresser', async () => {
+  const besked = 'Unable to process input audio. Mime "audio/mp4; HEMMELIG" for files/abc: see https://ai.google.dev/x?HEMMELIG of HEMMELIG@ollgaard.dk AIzaHEMMELIG123';
+  const { hent } = falskHent({ interaktion: () => json(400, { error: { code: 'invalid_request', message: besked } }) });
+  await assert.rejects(lav(hent).transskriber(lyd(), langLyd()), (e) => {
+    assert.equal(e.googleGrund, 'lyd');
+    assert.equal(e.googleBesked, 'Unable to process input audio. Mime […] for files/abc: see [adresse] of [mail] [nøgle]');
+    assert.ok(!JSON.stringify(e).includes('HEMMELIG'));
+    return true;
+  });
+});
+
+test('renGoogleBesked: højst 200 tegn, kun almindelige tegn, og intet ved tom besked', () => {
+  const { renGoogleBesked } = require('../src/genforsoeg.js');
+  assert.equal(renGoogleBesked(undefined), undefined);
+  assert.equal(renGoogleBesked('   '), undefined);
+  assert.equal(renGoogleBesked('a\u0000b\nc'), 'a b c');
+  const lang = renGoogleBesked('x'.repeat(500));
+  assert.equal(lang.length, 200);
+  assert.ok(lang.endsWith('…'));
 });
 
 test('en fil, Google stadig behandler efter upload, ventes klar, før transskriptionen bestilles', async () => {

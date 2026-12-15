@@ -117,6 +117,8 @@ const FEJLVEJE = [
     { haendelse: 'gemini-fejl', kode: 'format', googleStatus: 400 }],
   ['Gemini 400 med fast grund', { gemini: fejlGemini(gFejl('format', { status: 400, hvor: 'interactions', googleKode: 'invalid_request', googleGrund: 'lyd' })) }, {}, 422, 'kanIkkeBehandles',
     { haendelse: 'gemini-fejl', kode: 'format', googleStatus: 400, googleKode: 'invalid_request', googleGrund: 'lyd' }],
+  ['Gemini 400 med Googles rensede besked', { gemini: fejlGemini(gFejl('format', { status: 400, hvor: 'interactions', googleKode: 'invalid_request', googleGrund: 'lyd', googleBesked: 'Unable to process input audio.' })) }, {}, 422, 'kanIkkeBehandles',
+    { haendelse: 'gemini-fejl', kode: 'format', googleStatus: 400, googleGrund: 'lyd', googleBesked: 'Unable to process input audio.' }],
   ...[401, 403].map((status) => [`Gemini ${status}`, { gemini: fejlGemini(gFejl('noegle', { status, hvor: 'upload-start' })) }, {}, 500, 'tjeneste',
     { haendelse: 'gemini-fejl', kode: 'noegle', trin: 'upload', googleStatus: status }]),
   ['Gemini upload fejler', { gemini: fejlGemini(gFejl('tjeneste', { status: 503, hvor: 'upload' })) }, {}, 502, 'tjeneste',
@@ -144,10 +146,14 @@ const FEJLVEJE = [
     { haendelse: 'gemini-fejl', trin: 'referat', googleStatus: 503, googleKode: 'UNAVAILABLE' }],
 ];
 
-/** En log må kun have koder (korte navne uden mellemrum) og tal. */
+/** En log må kun have koder (korte navne uden mellemrum) og tal. Undtagelse: Googles rensede besked (højst 200 tegn). */
 function tjekLog(o) {
   assert.equal(typeof o.haendelse, 'string', JSON.stringify(o));
   for (const [k, v] of Object.entries(o)) {
+    if (k === 'googleBesked') {
+      assert.ok(typeof v === 'string' && v.length <= 200, k);
+      continue;
+    }
     if (typeof v === 'number') assert.ok(Number.isFinite(v), k);
     else assert.match(String(v), /^[A-Za-z0-9_-]{1,64}$/, `${k} skal være en kode: ${JSON.stringify(o)}`);
     assert.equal(typeof v === 'object', false, k);

@@ -214,7 +214,7 @@ function lavHandler({
 
   /**
    * Logger kun koder og tal: trin, Googles HTTP-status og faste fejlkode (fx RESOURCE_EXHAUSTED)
-   * og fejlens navn. Aldrig fejlbeskeden, da den kan indeholde detaljer fra kaldet.
+   * og fejlens navn. Googles egen besked kun renset (googleBesked), aldrig fejlens øvrige tekst.
    */
   function logFejl(e, trin) {
     const geminiFejl = e instanceof GeminiFejl;
@@ -224,6 +224,8 @@ function lavHandler({
     if (geminiFejl && e.googleKode) linje.googleKode = e.googleKode;
     // Fast kode for Googles grund til en 400 (fx fil-ikke-klar, lyd). Aldrig beskeden.
     if (geminiFejl && e.googleGrund) linje.googleGrund = e.googleGrund;
+    // Googles egen besked ved 400, renset for citeret tekst, mails, nøgler og adresser (gemini.js).
+    if (geminiFejl && e.googleBesked) linje.googleBesked = e.googleBesked;
     const type = geminiFejl ? e.fejltype : fejltype(e);
     if (type) linje.fejltype = type;
     log(linje);

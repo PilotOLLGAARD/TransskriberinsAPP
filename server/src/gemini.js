@@ -40,10 +40,10 @@ const TRIN = { 'upload-start': 'upload', upload: 'upload', fil: 'upload', intera
 class GeminiFejl extends Error {
   /**
    * @param {'tjeneste'|'noegle'|'format'} kode
-   * @param {{status?: number, hvor?: string, trin?: string, googleKode?: string, googleGrund?: string, fejltype?: string}} [detaljer]
-   *   Kun tal og faste navne, så de kan logges. Aldrig Googles besked eller indhold fra kaldet.
+   * @param {{status?: number, hvor?: string, trin?: string, googleKode?: string, googleGrund?: string, googleBesked?: string, fejltype?: string}} [detaljer]
+   *   Kun tal og faste navne, så de kan logges. Googles besked kun renset (googleBesked), aldrig indhold fra kaldet.
    */
-  constructor(kode, besked, { status, hvor, trin, googleKode, googleGrund, fejltype } = {}) {
+  constructor(kode, besked, { status, hvor, trin, googleKode, googleGrund, googleBesked, fejltype } = {}) {
     super(besked);
     this.name = 'GeminiFejl';
     this.kode = kode;
@@ -53,6 +53,8 @@ class GeminiFejl extends Error {
     if (googleKode) this.googleKode = googleKode;
     // Fast kode for Googles grund (fx fil-ikke-klar, lyd), aldrig beskeden.
     if (googleGrund) this.googleGrund = googleGrund;
+    // Googles besked renset for indhold fra kaldet (renGoogleBesked), kun ved 400.
+    if (googleBesked) this.googleBesked = googleBesked;
     if (fejltype) this.fejltype = fejltype;
   }
 }
@@ -79,8 +81,9 @@ function httpFejl(status, hvor) {
 /** Som httpFejl, men med Googles faste fejlkode (fx RESOURCE_EXHAUSTED) fra svarets krop. */
 async function svarFejl(svar, hvor) {
   const e = httpFejl(svar.status, hvor);
-  const { googleKode, dagsgraense, grund } = await laesGoogleFejl(svar);
+  const { googleKode, dagsgraense, grund, besked } = await laesGoogleFejl(svar);
   if (googleKode) e.googleKode = googleKode;
+  if (besked && svar.status === 400) e.googleBesked = besked;
   if (grund && svar.status === 400) e.googleGrund = grund;
   // Googles grænse for i dag er nået. Brugeren skal vide, at det først virker igen i morgen.
   if (svar.status === 429 && dagsgraense) e.kode = 'kvote';

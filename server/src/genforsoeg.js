@@ -50,6 +50,23 @@ function laesGrund(besked) {
   return 'andet';
 }
 
+// Googles egen besked til loggen (brugerens ønske 15. dec. 2026), uden indhold fra kaldet: citeret tekst,
+// mailadresser, nøgler og adresser fjernes, kun almindelige tegn bliver tilbage, og højst 200 tegn.
+const MAKS_BESKED = 200;
+function renGoogleBesked(besked) {
+  if (typeof besked !== 'string') return undefined;
+  const ren = besked
+    .replace(/"[^"]*"|'[^']*'|`[^`]*`|“[^”]*”/g, '[…]')
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[mail]')
+    .replace(/AIza[\w-]+/g, '[nøgle]')
+    .replace(/\b(?:https?|gs):\/\/\S+/gi, '[adresse]')
+    .replace(/[^\x20-\x7E…æøåÆØÅ[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!ren) return undefined;
+  return ren.length > MAKS_BESKED ? `${ren.slice(0, MAKS_BESKED - 1)}…` : ren;
+}
+
 /** "37s" eller "1.5s" fra google.rpc.RetryInfo. */
 function laesVarighed(v) {
   const m = /^(\d+(?:\.\d+)?)s$/.exec(String(v || '').trim());
@@ -75,6 +92,8 @@ function laesGoogleFejl(svar) {
         if (/per day/i.test(String(fejl.message || ''))) ud.dagsgraense = true;
         const grund = laesGrund(fejl.message);
         if (grund) ud.grund = grund;
+        const besked = renGoogleBesked(fejl.message);
+        if (besked) ud.besked = besked;
         const beskedVent = laesBeskedVent(fejl.message);
         if (beskedVent !== null) ud.retryMs = beskedVent;
         for (const d of Array.isArray(fejl.details) ? fejl.details : []) {
@@ -148,4 +167,4 @@ async function medGenforsoeg(kald, {
   }
 }
 
-module.exports = { medGenforsoeg, laesRetryAfter, laesGoogleFejl, laesGrund, MIDLERTIDIGE };
+module.exports = { medGenforsoeg, laesRetryAfter, laesGoogleFejl, laesGrund, renGoogleBesked, MIDLERTIDIGE };
