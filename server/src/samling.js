@@ -89,8 +89,11 @@ function faellesRaekke(hale, hoved, midte) {
       const laengde = nu[j];
       if (laengde < MIN_FAELLES_ORD) continue;
       const start = { i: i - laengde, j: j - laengde, laengde };
-      const afstand = Math.abs((hale[start.i].sek ?? midte) - midte);
-      if (!bedst || laengde > bedst.laengde || (laengde === bedst.laengde && afstand <= bedst.afstand)) bedst = { ...start, afstand };
+      // En række af ét gentaget ord ("ja ja ja ja ja ja") kan stå mange steder og er aldrig et anker.
+      if (new Set(hale.slice(start.i, i).map((w) => w.n)).size < 2) continue;
+      // Ved lige lange: den række, hvor begge bidders tider ligger nærmest midten, ikke kun den forriges.
+      const afstand = Math.abs((hale[start.i].sek ?? midte) - midte) + Math.abs((hoved[start.j].sek ?? midte) - midte);
+      if (!bedst || laengde > bedst.laengde || (laengde === bedst.laengde && afstand < bedst.afstand)) bedst = { ...start, afstand };
     }
     forrige = nu;
   }
@@ -168,10 +171,17 @@ function fjernOverlap(forrige, naeste, { naesteStartSek, overlapSek }) {
   const midte = naesteStartSek + overlapSek / 2;
   // Uden tider på den ene side findes overlappet kun blandt de sidste og første ord, det kan fylde, så en sætning,
   // der gentages længere væk, aldrig klipper tekst væk. Med tider afgrænser tiden vinduet.
-  const udenTid = !harTid(forrige) || !harTid(naeste);
+  // Kun afsnittene ved overlappet tæller: en tidligere bid uden tider (Transcribe) må ikke slå midte-klippet fra her.
+  const haleHel = vindue(forrige, { fraSlut: true, graense: naesteStartSek - MARGEN_SEK });
+  const hovedHel = vindue(naeste, { fraSlut: false, graense: naesteStartSek + overlapSek + MARGEN_SEK });
+  // Et afsnit uden tid, som et senere afsnit med tid følger efter, slutter før det, så det afgør intet her.
+  const sidsteMedTid = forrige.findLastIndex((a) => a.sek !== null);
+  const forrigeHarTid = haleHel.length > 0 && haleHel.every((w) => w.sek !== null || w.ai < sidsteMedTid);
+  const naesteHarTid = harTid(naeste);
+  const udenTid = !forrigeHarTid || !naesteHarTid;
   const maks = udenTid ? Math.max(40, Math.round(overlapSek * ORD_PR_SEK)) : MAKS_ORD_UDEN_TID * 2;
-  const hale = vindue(forrige, { fraSlut: true, graense: naesteStartSek - MARGEN_SEK }).slice(-maks);
-  const hoved = vindue(naeste, { fraSlut: false, graense: naesteStartSek + overlapSek + MARGEN_SEK }).slice(0, maks);
+  const hale = haleHel.slice(-maks);
+  const hoved = hovedHel.slice(0, maks);
   // Først en ens række på 6 ord, ellers en omtrentlig (to modeller eller to forsøg skriver overlappet lidt forskelligt).
   const anker = faellesRaekke(hale, hoved, midte) ?? lignendeRaekke(hale, hoved, overlapSek);
 
@@ -187,12 +197,14 @@ function fjernOverlap(forrige, naeste, { naesteStartSek, overlapSek }) {
     const efter = [foersteNaeste, ...naeste.slice(start.ai + 1)].filter((a) => a.tekst);
     return { forrige: foer, naeste: efter };
   }
-  if (harTid(forrige) && harTid(naeste)) {
-    // Et afsnit i næste bid, der starter før midten, beholdes, hvis det næste først starter efter den forrige bids
-    // slutning: så kan det indeholde ord, den forrige bid aldrig fik. Hellere gentaget end tabt.
+  if (forrigeHarTid && naesteHarTid) {
+    // Den forrige bid beholder afsnittene til midten. Dens tekst dækker så kun frem til, hvor dens første droppede
+    // afsnit starter. Et afsnit i næste bid, der starter før midten, beholdes, hvis det rækker ud over det: så kan det
+    // have ord, ingen af de beholdte afsnit har. Hellere gentaget end tabt.
     const forrigeSlut = naesteStartSek + overlapSek;
-    const beholdt = naeste.filter((a, i) => a.sek > midte || !(naeste[i + 1] && naeste[i + 1].sek <= forrigeSlut));
-    return { forrige: forrige.filter((a) => a.sek <= midte), naeste: beholdt };
+    const daekketTil = forrige.find((a) => a.sek !== null && a.sek > midte)?.sek ?? forrigeSlut;
+    const beholdt = naeste.filter((a, i) => a.sek > midte || !(naeste[i + 1] && naeste[i + 1].sek <= daekketTil));
+    return { forrige: forrige.filter((a) => a.sek === null || a.sek <= midte), naeste: beholdt };
   }
   return { forrige, naeste };
 }

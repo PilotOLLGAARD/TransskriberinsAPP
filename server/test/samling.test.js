@@ -289,3 +289,60 @@ test('fjernOverlap: noget skrevet på to måder i overlappet flytter ikke klippe
   assert.equal(tael(tekst, 'og så videre'), 0, tekst);
   assert.equal(tael(tekst, 'skruer'), 1, tekst);
 });
+
+// Fund 15. dec. 2026 (syntetisk): tale ved overlappets midte må aldrig forsvinde.
+
+test('midte-klip uden fælles række: tale, kun den forriges afsnit efter midten dækkede, beholdes fra den næste bid', () => {
+  const s = samlDele([{ afbrudt: false, varighedSek: 3000, bidder: [
+    { startSek: 0, overlapSek: 0, varighedSek: 1800, tekst: '', afsnit: [
+      { sek: 1750, tekst: 'alfa1 alfa2 alfa3 alfa4 alfa5' },
+      { sek: 1786, tekst: 'bravo1 bravo2 bravo3 bravo4 bravo5' }] },
+    { startSek: 1770, overlapSek: 30, varighedSek: 1230, tekst: '', afsnit: [
+      { sek: 0, tekst: 'alpha1 alpha2 alpha3 alpha4 alpha5 brav1 brav2 brav3 MIDT1 MIDT2' },
+      { sek: 20, tekst: 'charlie1 charlie2 charlie3' }] },
+  ] }]);
+  assert.match(s.tekst, /MIDT1 MIDT2/);
+  assert.match(s.tekst, /charlie1/);
+  assert.match(s.tekst, /alfa1/);
+});
+
+test('en gentaget frase er aldrig et anker: talen mellem to forekomster forsvinder ikke', () => {
+  const ja = 'ja ja ja ja ja ja';
+  const s = samlDele([{ afbrudt: false, varighedSek: 3000, bidder: [
+    { startSek: 0, overlapSek: 0, varighedSek: 1800, tekst: '', afsnit: [
+      { sek: 1770, tekst: `p1 p2 ${ja} p3` },
+      { sek: 1786, tekst: `${ja} q1 q2 q3 q4` }] },
+    { startSek: 1770, overlapSek: 30, varighedSek: 1230, tekst: '', afsnit: [
+      { sek: 0, tekst: `P1x P2x ${ja} P3x` },
+      { sek: 16, tekst: `${ja} Q1x Q2x Q3x Q4x` },
+      { sek: 32, tekst: `${ja} r1 r2` }] },
+  ] }]);
+  assert.ok(/q1|Q1x/.test(s.tekst), s.tekst);
+  assert.match(s.tekst, /r1 r2/);
+});
+
+test('lige lange fælles rækker: den, hvor begge bidders tider ligger nærmest midten, vælges', () => {
+  const r = 'en to tre fire fem seks';
+  const s = samlDele([{ afbrudt: false, varighedSek: 3000, bidder: [
+    { startSek: 0, overlapSek: 0, varighedSek: 1800, tekst: '', afsnit: [
+      { sek: 1775, tekst: `${r} a1 a2` },
+      { sek: 1785, tekst: `${r} b1 b2 b3` }] },
+    { startSek: 1770, overlapSek: 30, varighedSek: 1230, tekst: '', afsnit: [
+      { sek: 15, tekst: `${r} b1 b2 b3` },
+      { sek: 45, tekst: `${r} c1 c2` }] },
+  ] }]);
+  assert.match(s.tekst, /b1 b2 b3/);
+  assert.match(s.tekst, /c1 c2/);
+  assert.equal(tael(s.tekst, 'b1'), 1, s.tekst);
+});
+
+test('en tidlig bid uden tider slår ikke midte-klippet fra ved en senere skarving', () => {
+  const bid = (startSek, overlapSek, afsnit, tekst) => ({ startSek, overlapSek, varighedSek: 1800, tekst: tekst ?? afsnit.map((a) => a.tekst).join('\n'), ...(afsnit ? { afsnit } : {}) });
+  const s = samlDele([{ afbrudt: false, varighedSek: 5400, bidder: [
+    bid(0, 0, null, 'w1 w2 w3 w4 w5 w6 w7 w8 w9 w10'),
+    bid(1770, 30, [{ sek: 0, tekst: 'w5 w6 w7 w8 w9 w10 a1 a2 a3' }, { sek: 1780, tekst: 'x1 x2 x3 x4' }]),
+    bid(3540, 30, [{ sek: 0, tekst: 'X1y X2y X3y X4y' }, { sek: 20, tekst: 'b1 b2' }]),
+  ] }]);
+  assert.ok(!(/x1/.test(s.tekst) && /X1y/.test(s.tekst)), `overlappet står to gange: ${s.tekst}`);
+  assert.match(s.tekst, /b1 b2/);
+});
