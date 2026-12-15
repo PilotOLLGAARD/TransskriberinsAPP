@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAKS_BYTES, MAKS_VARIGHED_MS, MAKS_UDELT_MS, MAKS_FILER, STYKKE_BYTES, genkendFormat, kontrollerFil, kontrollerFiler, gemFil, gemFiler, navnUdenEndelse, formaterMB, hentDeltFil, fjernDeltKopi, filerBesked } from '../js/lydfil.js';
 import { STATUS } from '../js/tilstand.js';
+import { readFileSync } from 'node:fs';
 
 const tekst = (s) => [...s].map((c) => c.charCodeAt(0));
 const start = (...dele) => new Uint8Array(dele.flat());
@@ -58,6 +59,16 @@ const altid = (ms) => async () => ms;
 test('en lydfil godkendes med format, MIME og varighed', async () => {
   const k = await kontrollerFil(fil(M4A), { laesVarighed: altid(47 * 60 * 1000) });
   assert.deepEqual(k, { ok: true, format: 'm4a', mime: 'audio/x-m4a', varighedMs: 47 * 60 * 1000, bytes: M4A.length, filnavn: 'Ny optagelse 14.m4a' });
+});
+
+test('mp3: længden tælles fra rammerne, for browseren gætter forkert på mp3 med skiftende bitrate uden Xing', async () => {
+  const tone = new Uint8Array(readFileSync(new URL('./lyd/tone.mp3', import.meta.url)));
+  // Browseren siger 5 timer (gættet ud fra bitraten i starten); filen er kort.
+  const k = await kontrollerFil(fil(tone, 'Møde.mp3', 'audio/mpeg'), { laesVarighed: altid(5 * 3600 * 1000) });
+  assert.equal(k.ok, true);
+  assert.ok(k.varighedMs > 0 && k.varighedMs < 60 * 1000, String(k.varighedMs));
+  // Kan rammerne ikke tælles, gælder browserens tal.
+  assert.deepEqual(await kontrollerFil(fil(MP3, 'x.mp3', 'audio/mpeg'), { laesVarighed: altid(5 * 3600 * 1000) }), { ok: false, fejl: 'forLang' });
 });
 
 test('MIME udledes af formatet, når filen ikke har en brugbar type', async () => {

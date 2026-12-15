@@ -4,7 +4,7 @@
 
 import { LAAS_PRAEFIKS } from './optager.js';
 import { STATUS } from './tilstand.js';
-import { kanKlippes } from './opdeling/index.js';
+import { kanKlippes, lavIndeks, blobKilde } from './opdeling/index.js';
 import { besked } from './beskeder.js';
 
 /** Største fil, serveren tager imod. */
@@ -86,6 +86,12 @@ export function laesVarighedIBrowser(fil) {
   });
 }
 
+/** Længden ud fra lydrammerne (samme optælling som klipningen), eller null. */
+async function rammeVarighed(fil, mime) {
+  const indeks = await lavIndeks(blobKilde(fil), mime);
+  return indeks?.varighedMs ?? null;
+}
+
 async function varighedMedGraense(laesVarighed, fil, ms) {
   let timer;
   try {
@@ -106,7 +112,7 @@ async function varighedMedGraense(laesVarighed, fil, ms) {
  * Giver { ok: true, format, mime, varighedMs, bytes, filnavn } eller { ok: false, fejl }.
  * Ukendt varighed er tilladt (varighedMs er null).
  */
-export async function kontrollerFil(fil, { laesVarighed = laesVarighedIBrowser, tidsgraenseMs = VARIGHED_TIDSGRAENSE_MS } = {}) {
+export async function kontrollerFil(fil, { laesVarighed = laesVarighedIBrowser, tidsgraenseMs = VARIGHED_TIDSGRAENSE_MS, laesRammeVarighed = rammeVarighed } = {}) {
   if (fil.size > MAKS_BYTES) return { ok: false, fejl: 'forStorFil' };
   let start;
   try {
@@ -116,8 +122,10 @@ export async function kontrollerFil(fil, { laesVarighed = laesVarighedIBrowser, 
   }
   const format = genkendFormat(start);
   if (!format) return { ok: false, fejl: 'ikkeLydfil' };
-  const varighedMs = await varighedMedGraense(laesVarighed, fil, tidsgraenseMs);
   const mime = mimeFor(fil, format);
+  // MP3: browseren gætter længden ud fra bitraten i starten, når filen skifter bitrate uden et Xing-hoved
+  // (en fil på 1 time kunne blive til 5 timer). Rammerne tælles derfor, og browserens tal bruges kun, hvis det ikke kan.
+  const varighedMs = (format === 'mp3' && (await laesRammeVarighed(fil, mime).catch(() => null))) || (await varighedMedGraense(laesVarighed, fil, tidsgraenseMs));
   const klippes = kanKlippes(mime);
   if (varighedMs !== null && varighedMs > (klippes ? MAKS_VARIGHED_MS : MAKS_UDELT_MS)) return { ok: false, fejl: klippes ? 'forLang' : 'forLangFormat' };
   return { ok: true, format, mime, varighedMs, bytes: fil.size, filnavn: fil.name || '' };
