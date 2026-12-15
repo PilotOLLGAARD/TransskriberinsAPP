@@ -459,10 +459,14 @@ test('kan ikke behandles vises med Prøv igen og kan slettes uden dialog', async
 test('tavs optagelse viser besked og beholder lyden', async () => {
   const { kontekst, side } = await nyTelefon(miljoe);
   await logInd(side);
-  await saetNaesteFejl(miljoe, 'tom');
+  // Tom hver gang samme lyd sendes: appen prøver én gang til med den anden model, før den siger "ingen tale".
+  await saetNaesteFejl(miljoe, 'tomBid');
+  const foer = await tal(miljoe);
   await optag(side);
   await vis(side, 'Der blev ikke fundet tale i optagelsen.');
+  assert.equal((await tal(miljoe)).geminiKald - foer.geminiKald, 2);
   assert.ok((await lydBytes(side)) > 0);
+  await saetNaesteFejl(miljoe, 'ingen'); // Næste test må ikke få tom tekst for samme lyd.
   await kontekst.close();
 });
 
