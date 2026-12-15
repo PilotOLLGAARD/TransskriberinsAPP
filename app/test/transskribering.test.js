@@ -362,4 +362,15 @@ test('x-reserve sendes, når appen beder om den anden model', async () => {
   assert.equal(kald.headers['x-reserve'], '1');
   await sendLyd(LYD, 'audio/mp4', 'b', { kunTekst: true, afsnit: true }, hent);
   assert.equal(kald.headers['x-reserve'], undefined);
+  // Også en hel optagelse, der kom tom tilbage: serveren læser headeren uanset x-kun-tekst.
+  await sendLyd(LYD, 'audio/mp4', 'b', { reserve: true }, hent);
+  assert.equal(kald.headers['x-reserve'], '1');
+});
+
+test('/referat med 411, 413 eller 415 er ikke lydens skyld: tjeneste, ikke kanIkkeBehandles', async () => {
+  // Fund 15. dec. 2026: Prøv igen efter kanIkkeBehandles sender de ulæselige bidder igen og koster penge.
+  for (const status of [411, 413, 415]) {
+    const hent = async () => new Response(JSON.stringify({ fejl: 'kan-ikke-behandles' }), { status });
+    await assert.rejects(sendReferat({ tekster: ['A'] }, 'b', hent), (e) => e.type === 'tjeneste', `status ${status}`);
+  }
 });

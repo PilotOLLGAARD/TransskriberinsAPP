@@ -1767,3 +1767,23 @@ test('en afkodning, der aldrig blev færdig (appen blev lukket), prøves ikke af
   assert.equal(s.t.lydKald, 0);
   assert.equal(s.lager.kort.get('a').fejlType, 'kanIkkeBehandles');
 });
+
+// Fund 15. dec. 2026: tom eller næsten tom tekst, som ikke blev opdaget.
+
+test('en hel optagelse, der kommer tom tilbage, prøves én gang til med den anden model, før den er uden tale', async () => {
+  const kald = [];
+  const s = opsaet({
+    noter: [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', oprettet: 1, varighedMs: 5 * MIN }],
+    sendLyd: async (lyd, mime, bevis, meta) => { kald.push(Boolean(meta.reserve)); return meta.reserve ? REFERAT_SVAR : { tekst: '' }; },
+  });
+  await s.forloeb.behandl('a');
+  assert.deepEqual(kald, [false, true]);
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+});
+
+test('en hel optagelse uden tale, også med den anden model, er uden tale som før', async () => {
+  const s = opsaet({ noter: [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', oprettet: 1, varighedMs: 5 * MIN }], sendLyd: async () => ({ tekst: '' }) });
+  await s.forloeb.behandl('a');
+  assert.equal(s.t.lydKald, 2);
+  assert.equal(s.lager.kort.get('a').fejlType, 'ingenTale');
+});

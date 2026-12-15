@@ -53,8 +53,8 @@ function metaHeadere({ titel, type, varighedMs, oprettet, kunTekst, afsnit, smaa
   if (kunTekst && afsnit) h['x-afsnit'] = '1';
   // Appen kan dele bidden i småbidder, hvis Googles filter blokerer den. Så venter serveren med Transcribe.
   if (kunTekst && smaabidder) h['x-smaabidder'] = '1';
-  // En bid, der kom tom tilbage to gange: serveren prøver den anden model (Transcribe).
-  if (kunTekst && reserve) h['x-reserve'] = '1';
+  // En bid eller en hel optagelse, der kom tom tilbage: serveren prøver den anden model (Transcribe, inden for dens grænse).
+  if (reserve) h['x-reserve'] = '1';
   return h;
 }
 
@@ -177,6 +177,8 @@ export async function sendReferat({ tekster, dele, titel, type, varighedMs, opre
     throw new SendFejl('net');
   }
   // Et afvist format er ikke lydens skyld. Optagelsen kan sendes igen.
-  if (svar.status === 400) throw new SendFejl('tjeneste');
+  // Heller ikke for stor, uden længde eller i forkert format (411, 413, 415): der sendes ingen lyd. "Google kunne ikke
+  // læse lyden" ville være forkert, og Prøv igen ville sende de ulæselige bidder igen.
+  if ([400, 411, 413, 415].includes(svar.status)) throw new SendFejl('tjeneste');
   return laesSvar(svar);
 }

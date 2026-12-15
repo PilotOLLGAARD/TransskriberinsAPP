@@ -569,16 +569,18 @@ export function lavForloeb({
         // er (delvis) transskriberet og går altid den vej, så lyd, der allerede er betalt for, aldrig sendes igen.
         const viaDele = (note.dele ?? 1) > 1 || note.deltekster?.length > 0 || note.kilde === 'filer' || note.bidder !== undefined
           || note.varighedMs > bidder.delFraMs || (!Number.isFinite(note.varighedMs) && (note.bytes ?? 0) > UKENDT_LANG_BYTES);
+        const sendHel = async (reserve) => sendLyd(await lager.hentLyd(id), note.mime, bevis, {
+          titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet, ...(reserve ? { reserve: true } : {}),
+        }, undefined, {
+          vedSendt: () => fremdrift(id, 'laver'),
+          // Kun til skærmen. Gemmes ikke.
+          vedFremdrift: (sendt, ialt) => vedUpload(id, sendt, ialt),
+          signal,
+        });
         let svar = viaDele
           ? await behandlBidder(id, note, bevis, signal)
-          : await sendLyd(await lager.hentLyd(id), note.mime, bevis, {
-            titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet,
-          }, undefined, {
-            vedSendt: () => fremdrift(id, 'laver'),
-            // Kun til skærmen. Gemmes ikke.
-            vedFremdrift: (sendt, ialt) => vedUpload(id, sendt, ialt),
-            signal,
-          }).catch(async (e) => {
+          // En tom tekst godtages aldrig som stilhed i første forsøg: den anden model prøver (som for en bid).
+          : await sendHel(false).then((s) => (erTomtSvar(s) && !signal.aborted ? sendHel(true) : s)).catch(async (e) => {
             // Google kunne ikke bruge hele filen (fx 400 efter et opkald under optagelsen, 30. nov. 2026), eller
             // filteret afviste den. Lyden prøves i småbidder; bidderne gemmes, så Prøv igen aldrig sender hele filen igen.
             if (!PROEV_SMAA.has(e?.type) || signal.aborted) throw e;
