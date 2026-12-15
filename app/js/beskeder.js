@@ -11,6 +11,10 @@ export const BESKEDER = {
   // Googles filter afviste hele optagelsen (også i mindre stykker).
   blokeret: 'Googles filter afviste lyden. Optagelsen er gemt på telefonen. Tryk Prøv igen. Kontakt Rasmus Winther på rw@ollgaard.dk, hvis det sker igen.',
   ingenTale: 'Der blev ikke fundet tale i optagelsen. Den er gemt på telefonen.',
+  // Afsendelsen blev stoppet: appen blev lukket midt i den, eller noten blev slettet og fortrudt.
+  stoppet: 'Afsendelsen blev afbrudt, før referatet var færdigt. Optagelsen er gemt. Tryk Prøv igen.',
+  // Lyd over 2½ time, som appen ikke kan dele i stykker (fx en ukendt eller ødelagt indpakning).
+  forLangUdelt: 'Lyden er over 2½ time, og appen kan ikke dele den i stykker, så den kan ikke sendes. Den er gemt på telefonen. Kontakt Rasmus Winther på rw@ollgaard.dk.',
   afbrudt: 'Optagelsen blev afbrudt. Det optagede er gemt. Vil du fortsætte?',
   ingenFlereDele: 'Optagelsen kan ikke fortsættes mere. Send den, og start en ny.',
   tomOptagelse: 'Der blev ikke optaget noget lyd. Prøv igen.',
@@ -28,6 +32,8 @@ export const BESKEDER = {
   // Optagelser, der ikke kan klippes i bidder (fx et ukendt format fra en ny telefon), stopper som før.
   maksNaaetKort: 'Optagelsen stoppede efter 59 minutter. Det indtalte er gemt.',
   mailFejl: 'Mailen blev ikke sendt. Referatet er gemt. Prøv igen.',
+  // Microsoft afviste mailen (400, 403, 404 eller 413), fx en konto uden postkasse. Et nyt forsøg hjælper sjældent.
+  mailAfvist: 'Microsoft afviste mailen. Referatet er gemt. Prøv igen, og kontakt Rasmus Winther på rw@ollgaard.dk, hvis det sker igen.',
   ikkeLydfil: 'Filen er ikke en lydfil, appen kan bruge. Brug m4a, mp3, wav, ogg eller webm.',
   forStorFil: 'Filen er for stor. Den må højst fylde 500 MB. Gem optagelsen som m4a eller mp3, og prøv igen.',
   forLang: 'Lydfilen er længere end 4 timer. Del den op i en anden app, og upload delene sammen.',

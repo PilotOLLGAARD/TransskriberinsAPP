@@ -7,7 +7,7 @@ import { lavForloeb } from './forloeb.js';
 import * as lager from './lager.js';
 import { LoginKraevet, lavLogin, lavLokalLogin } from './login.js';
 import {
-  ACCEPT, MAKS_FILER, fjernDeltKopi, formaterMB, gemFil, gemFiler, hentDeltFil, kontrollerFil, kontrollerFiler, navnUdenEndelse,
+  ACCEPT, MAKS_FILER, filerBesked, fjernDeltKopi, formaterMB, gemFil, gemFiler, hentDeltFil, kontrollerFil, kontrollerFiler, navnUdenEndelse,
 } from './lydfil.js';
 import { lavIndeks } from './opdeling/index.js';
 import { lavLydkurve } from './lydkurve.js';
@@ -196,7 +196,7 @@ function visFejl(noegle, reserve) {
 /** Hvorfor en færdig note ikke blev mailet. */
 function mailFejlTekst(note) {
   if (note.maaskeSendt) return BESKEDER.maaskeSendt;
-  if (note.fejlType === 'login' || note.fejlType === 'plads') return BESKEDER[note.fejlType];
+  if (['login', 'plads', 'mailAfvist'].includes(note.fejlType)) return BESKEDER[note.fejlType];
   return BESKEDER.mailFejl;
 }
 
@@ -351,13 +351,16 @@ async function tilfoejFiler(filer) {
   tegn();
   try {
     const nye = [];
+    const afviste = [];
     for (const fil of filer) {
       const kontrol = await kontrollerFil(fil);
       if (kontrol.ok) nye.push({ noegle: crypto.randomUUID(), fil, kontrol });
-      else t.besked = { tekst: `${fil.name}: ${besked(kontrol.fejl)}`, type: 'fejl' };
+      else afviste.push({ navn: fil.name, fejl: kontrol.fejl });
     }
     const liste = [...(t.filListe ?? []), ...nye];
-    if (liste.length > MAKS_FILER) visFejl('forMangeFiler');
+    // Hver fil, der ikke kom med, nævnes med navn: de afviste og dem over de 10.
+    const tekst = filerBesked({ afviste, udeladte: liste.slice(MAKS_FILER).map(({ fil }) => fil.name) });
+    if (tekst) t.besked = { tekst, type: 'fejl' };
     t.filListe = liste.slice(0, MAKS_FILER);
     if (t.filListe.length) t.visning = 'filer';
   } finally {
@@ -423,6 +426,8 @@ async function gemValgteFiler() {
     t.navnUdkast = null;
   } catch (e) {
     visFejl(e?.type, 'filKanIkkeLaeses');
+    // Den fil, der ikke kunne læses, nævnes med navn.
+    if (e?.filnavn) t.besked.tekst = `${e.filnavn}: ${t.besked.tekst}`;
   } finally {
     t.gemmerFil = false;
     await opdater().catch(() => tegn());
@@ -1405,7 +1410,7 @@ function skaermFremdrift() {
   let nederst;
   if (fejl) {
     // Kunne Google ikke bruge lyden, kan Prøv igen lykkes (lyden prøves i småbidder). Kun for lange filer giver det intet.
-    const kanIgen = !['ingenTale', 'forLang', 'forLangFormat'].includes(note.fejlType) && !note.maaskeSendt;
+    const kanIgen = !['ingenTale', 'forLang', 'forLangFormat', 'forLangUdelt'].includes(note.fejlType) && !note.maaskeSendt;
     const igen = note.fejlType === 'login'
       ? knap('Log ind og prøv igen', () => logInd({ id: note.id, handling: note.status === STATUS.TEKST_KLAR ? 'send' : 'behandl' }), { ikonNavn: 'person' })
       : knap('Prøv igen', () => behandlOgSend(note.id), { ikonNavn: 'igen' });

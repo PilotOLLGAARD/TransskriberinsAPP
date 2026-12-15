@@ -108,5 +108,7 @@ export async function sendMail({ note, til, bevis, signal, hent = (...a) => fetc
     throw new SendFejl('mailUkendt');
   }
   if (svar.status === 401) throw new SendFejl('login');
+  // Microsoft afviste selve mailen (fx en konto uden postkasse eller en for stor mail): brugeren skal vide det.
+  if ([400, 403, 404, 413].includes(svar.status)) throw new SendFejl('mailAfvist');
   if (svar.status !== 202) throw new SendFejl('mailFejl');
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAKS_BYTES, MAKS_VARIGHED_MS, MAKS_UDELT_MS, MAKS_FILER, STYKKE_BYTES, genkendFormat, kontrollerFil, kontrollerFiler, gemFil, gemFiler, navnUdenEndelse, formaterMB, hentDeltFil, fjernDeltKopi } from '../js/lydfil.js';
+import { MAKS_BYTES, MAKS_VARIGHED_MS, MAKS_UDELT_MS, MAKS_FILER, STYKKE_BYTES, genkendFormat, kontrollerFil, kontrollerFiler, gemFil, gemFiler, navnUdenEndelse, formaterMB, hentDeltFil, fjernDeltKopi, filerBesked } from '../js/lydfil.js';
 import { STATUS } from '../js/tilstand.js';
 
 const tekst = (s) => [...s].map((c) => c.charCodeAt(0));
@@ -412,4 +412,26 @@ test('gemFiler: fuldt lager sletter det halvt gemte og giver pladsTom', async ()
   ] }), (e) => e.type === 'pladsTom');
   assert.equal(lager.noter.size, 0);
   assert.equal(lager.stykker.length, 0);
+});
+
+test('gemFiler: en fil, der ikke kan læses, nævnes med navn i fejlen', async () => {
+  const lager = falskLager();
+  const ulaeselig = { size: M4A.length, name: 'b.m4a', lastModified: 1, slice: () => ({ arrayBuffer: async () => { throw new DOMException('x', 'NotReadableError'); } }) };
+  await assert.rejects(gemFiler({ lager, filer: [
+    { fil: fil(M4A, 'a.m4a'), kontrol: { ok: true, format: 'm4a', mime: 'audio/mp4', varighedMs: 1, bytes: M4A.length, filnavn: 'a.m4a' } },
+    { fil: ulaeselig, kontrol: { ok: true, format: 'm4a', mime: 'audio/mp4', varighedMs: 1, bytes: M4A.length, filnavn: 'b.m4a' } },
+  ] }), (e) => e.type === 'filKanIkkeLaeses' && e.filnavn === 'b.m4a');
+  assert.equal(lager.noter.size, 0);
+});
+
+test('filerBesked nævner alle afviste filer og dem over 10, med navn', () => {
+  const tekst = filerBesked({
+    afviste: [{ navn: 'a.txt', fejl: 'ikkeLydfil' }, { navn: 'b.wav', fejl: 'forStorFil' }],
+    udeladte: ['k.m4a', 'l.m4a'],
+  });
+  assert.match(tekst, /a\.txt: Filen er ikke en lydfil/);
+  assert.match(tekst, /b\.wav: Filen er for stor/);
+  assert.match(tekst, /højst vælge 10 lydfiler/);
+  assert.match(tekst, /k\.m4a, l\.m4a/);
+  assert.equal(filerBesked({ afviste: [], udeladte: [] }), null);
 });

@@ -121,7 +121,7 @@ export function lavForloeb({
     if (gemtPlan) return { kilde, indeks, plan: gemtPlan };
     if (!indeks) {
       // Ukendt eller ødelagt indpakning: delen sendes hel, som før, hvis den ikke er for lang til ét kald.
-      if (Number.isFinite(del.varighedMs) && del.varighedMs > MAKS_UDELT_MS) throw Object.assign(new Error('forLang'), { type: 'forLang' });
+      if (Number.isFinite(del.varighedMs) && del.varighedMs > MAKS_UDELT_MS) throw Object.assign(new Error('forLangUdelt'), { type: 'forLangUdelt' });
       return { kilde, indeks, plan: [{ nr: 0, startMs: 0, slutMs: del.varighedMs ?? null, overlapMs: 0, hel: true }] };
     }
     const plan = opdeling.planlaegBidder(indeks.varighedMs, indeks.enheder, bidder);
@@ -598,7 +598,8 @@ export function lavForloeb({
         for (const k of ['titel', 'type', 'referat', 'pdf', 'filnavn', 'docx', 'docxFilnavn', 'emne', 'html', 'huller', 'mangler']) if (svar[k] !== undefined) felter[k] = svar[k];
         await lager.opdaterNote(id, felter);
       } catch (e) {
-        await opdaterTrygt(id, { status: STATUS.FEJL, fejlType: fejlTypeFor(e, 'tjeneste') });
+        // Kun Slet stopper en afsendelse. Fortrydes sletningen, skal beskeden ikke sige "Ingen forbindelse".
+        await opdaterTrygt(id, { status: STATUS.FEJL, fejlType: signal.aborted ? 'stoppet' : fejlTypeFor(e, 'tjeneste') });
       }
       } finally {
         afbrydere.delete(id);
@@ -623,7 +624,7 @@ export function lavForloeb({
         }
         await opdaterTrygt(id, {
           status: STATUS.TEKST_KLAR,
-          fejlType: e?.type === 'login' ? 'login' : e?.name === 'QuotaExceededError' ? 'plads' : 'mailFejl',
+          fejlType: ['login', 'mailAfvist'].includes(e?.type) ? e.type : e?.name === 'QuotaExceededError' ? 'plads' : 'mailFejl',
         });
         return;
       } finally {

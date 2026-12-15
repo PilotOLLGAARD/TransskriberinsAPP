@@ -106,9 +106,16 @@ test('kort note viser den rensede tekst', () => {
 });
 
 test('kun 202 er succes', async () => {
-  for (const status of [200, 204, 400, 403, 500]) {
+  for (const status of [200, 204, 429, 500, 503]) {
     const { hent } = lavHent(status);
     await assert.rejects(sendMail({ note: NY, til: 'a@ollgaard.dk', bevis: 'b', hent }), (e) => e.type === 'mailFejl', `status ${status}`);
+  }
+});
+
+test('Microsoft afviser mailen (400, 403, 404, 413): mailAfvist, som beder brugeren kontakte Rasmus', async () => {
+  for (const status of [400, 403, 404, 413]) {
+    const { hent } = lavHent(status);
+    await assert.rejects(sendMail({ note: NY, til: 'a@ollgaard.dk', bevis: 'b', hent }), (e) => e.type === 'mailAfvist', `status ${status}`);
   }
 });
 

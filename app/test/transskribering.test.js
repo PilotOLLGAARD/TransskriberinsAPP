@@ -275,9 +275,10 @@ test('Googles dagsgrænse (503 med kvote) giver kvote, også for referatet af fl
   await assert.rejects(sendReferat({ tekster: ['A'] }, 'b', kvote), (e) => e.type === 'kvote');
 });
 
-test('for lang optagelse (413 med for-lang) giver forLang, ikke kanIkkeBehandles', async () => {
+test('for lang optagelse (413 med for-lang) giver forLangUdelt, ikke kanIkkeBehandles', async () => {
+  // Serveren afviser kun en hel lyd over 2½ time: appen sender den kun hel, når den ikke kan deles.
   const forLang = async () => new Response(JSON.stringify({ fejl: 'for-lang' }), { status: 413 });
-  await assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, forLang), (e) => e.type === 'forLang');
+  await assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, forLang), (e) => e.type === 'forLangUdelt');
   const forStor = async () => new Response(JSON.stringify({ fejl: 'kan-ikke-behandles' }), { status: 413 });
   await assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, forStor), (e) => e.type === 'kanIkkeBehandles');
 });

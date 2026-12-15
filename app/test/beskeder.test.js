@@ -78,7 +78,8 @@ test('dagsgrænsen hos Google har en dansk besked, der siger, at optagelsen er g
 
 test('en lydfil over 4 timer får en dansk besked om at dele den op', () => {
   assert.equal(BESKEDER.forLang, 'Lydfilen er længere end 4 timer. Del den op i en anden app, og upload delene sammen.');
-  assert.ok(alleFejltyper().has('forLang'));
+  // lydfil.js giver forLang (fil over 4 timer) og forLangFormat i samme udtryk.
+  assert.match(KILDER['lydfil.js'], /klippes \? 'forLang' : 'forLangFormat'/);
 });
 
 test('teksterne siger, hvad der skete, i korte sætninger uden tankestreg', () => {
@@ -116,4 +117,16 @@ test('én supportkontakt: beskeder, appen og vejledningen sender aldrig til IT',
   const vejledning = readFileSync(new URL('../../docs/vejledning-medarbejdere.md', import.meta.url), 'utf8');
   assert.doesNotMatch(vejledning, /kontakt IT/i, 'vejledningen');
   assert.ok(vejledning.includes(KONTAKT), 'vejledningen nævner kontakten');
+});
+
+test('nye beskeder: stoppet, forLangUdelt og mailAfvist er forståelige og siger, hvad der er gemt', () => {
+  assert.match(besked('stoppet'), /afbrudt.*Optagelsen er gemt.*Prøv igen/s);
+  assert.doesNotMatch(besked('stoppet'), /forbindelse|net/i);
+  assert.match(besked('forLangUdelt'), /2½ time/);
+  assert.doesNotMatch(besked('forLangUdelt'), /4 timer/);
+  assert.match(besked('forLangUdelt'), /gemt på telefonen/);
+  assert.match(besked('forLangUdelt'), /rw@ollgaard\.dk/);
+  assert.match(besked('mailAfvist'), /Microsoft/);
+  assert.match(besked('mailAfvist'), /Referatet er gemt/);
+  assert.match(besked('mailAfvist'), /rw@ollgaard\.dk/);
 });

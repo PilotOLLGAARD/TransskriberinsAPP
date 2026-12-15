@@ -144,7 +144,7 @@ async function laesSvar(svar) {
     // En lydfil over 2½ time afvises med for-lang.
     const fejl = await svar.json().then((k) => k?.fejl, () => null);
     // Googles filter afviste lyden: en lang optagelse prøver bidden i mindre stykker.
-    const kendte = { kvote: 'kvote', 'for-lang': 'forLang', blokeret: 'blokeret' };
+    const kendte = { kvote: 'kvote', 'for-lang': 'forLangUdelt', blokeret: 'blokeret' };
     throw new SendFejl(kendte[fejl] || FEJLTYPER[svar.status] || 'tjeneste');
   }
   try {

@@ -225,11 +225,11 @@ test('genstart under mail advarer og sender ikke', async () => {
   assert.equal(s.t.mailKald.length, 0);
 });
 
-test('genstart under afsendelse giver netfejl og sender ikke', async () => {
+test('genstart under afsendelse giver stoppet (ikke netfejl) og sender ikke', async () => {
   const s = opsaet({ noter: [{ id: 'a', status: STATUS.SENDER, mime: 'audio/mp4' }] });
   const noter = await s.forloeb.genoptag();
   assert.equal(noter[0].status, STATUS.FEJL);
-  assert.equal(noter[0].fejlType, 'net');
+  assert.equal(noter[0].fejlType, 'stoppet');
   assert.equal(s.t.lydKald, 0);
 });
 
@@ -725,6 +725,25 @@ test('slet under afsendelse stopper den, og ingen mail sendes', async () => {
   assert.equal(s.lager.kort.get('a').slettet, 5000);
 });
 
+test('slet og fortryd under afsendelsen giver stoppet, ikke net', async () => {
+  const t = {};
+  const s = opsaet({ sendLyd: venterPaaAfbrydelse(t) });
+  const afsendelse = s.forloeb.behandlOgSend('a');
+  for (let i = 0; i < 20 && !t.signal; i++) await new Promise((ok) => setTimeout(ok, 1));
+  await s.forloeb.slet('a');
+  await s.forloeb.fortrydSlet('a');
+  await afsendelse;
+  assert.equal(s.lager.kort.get('a').status, STATUS.FEJL);
+  assert.equal(s.lager.kort.get('a').fejlType, 'stoppet');
+});
+
+test('Microsoft afviser mailen: noten får mailAfvist og bevarer referatet', async () => {
+  const s = opsaet({ noter: [{ id: 'a', status: STATUS.TEKST_KLAR, tekst: 'x', mime: 'audio/mp4' }], sendMail: async () => { throw Object.assign(new Error(), { type: 'mailAfvist' }); } });
+  await s.forloeb.sendTilMig('a');
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+  assert.equal(s.lager.kort.get('a').fejlType, 'mailAfvist');
+});
+
 test('fortryd bringer noten tilbage, og den kan sendes', async () => {
   const t = {};
   let gang = 0;
@@ -1189,10 +1208,10 @@ test('flere filer: hver fil sendes med sin egen type og får sit filnavn', async
   assert.deepEqual((await Promise.all(s.t.lydListe.map(([l]) => l.text()))).sort(), ['del0', 'del1']);
 });
 
-test('en lydfil, der ikke kan klippes og er over 2½ time, giver forLang', async () => {
+test('en lydfil, der ikke kan klippes og er over 2½ time, giver forLangUdelt (ikke beskeden om 4 timer)', async () => {
   const s = opsaet({ noter: [{ ...LANG, mime: 'audio/ogg' }], sendLyd: bidTekst, opdeling: falskOpdeling({ kanIkke: [0] }), bidder: BIDDER_STD });
   await s.forloeb.behandl('a');
-  assert.equal(s.lager.kort.get('a').fejlType, 'forLang');
+  assert.equal(s.lager.kort.get('a').fejlType, 'forLangUdelt');
   assert.equal(s.t.lydKald, 0);
 });
 

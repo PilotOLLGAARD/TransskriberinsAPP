@@ -5,6 +5,7 @@
 import { LAAS_PRAEFIKS } from './optager.js';
 import { STATUS } from './tilstand.js';
 import { kanKlippes } from './opdeling/index.js';
+import { besked } from './beskeder.js';
 
 /** Største fil, serveren tager imod. */
 export const MAKS_BYTES = 500 * 1024 * 1024;
@@ -237,12 +238,19 @@ export async function gemFiler({ lager, filer, titel = '', id = crypto.randomUUI
     for (let del = 0; del < filer.length; del++) {
       const { fil, kontrol } = filer[del];
       let gemt = 0;
+      // Kan en fil ikke læses (fx ikke hentet fra iCloud), skal brugeren vide hvilken.
+      const ulaeselig = () => Object.assign(new LydfilFejl('filKanIkkeLaeses'), { filnavn: kontrol.filnavn });
       for (let fra = 0; fra < fil.size; fra += STYKKE_BYTES) {
-        const stykke = await laesStykke(fil, fra);
+        let stykke;
+        try {
+          stykke = await laesStykke(fil, fra);
+        } catch {
+          throw ulaeselig();
+        }
         await lager.gemStykke(id, nr++, stykke, del);
         gemt += stykke.byteLength;
       }
-      if (gemt !== fil.size || gemt !== kontrol.bytes) throw new LydfilFejl('filKanIkkeLaeses');
+      if (gemt !== fil.size || gemt !== kontrol.bytes) throw ulaeselig();
       ialt += gemt;
     }
     const felter = { status: STATUS.GEMT, bytes: ialt };
@@ -256,6 +264,16 @@ export async function gemFiler({ lager, filer, titel = '', id = crypto.randomUUI
   } finally {
     frigiv?.();
   }
+}
+
+/**
+ * Beskeden, når brugeren valgte flere filer, og nogle ikke kom med: hver afvist fil med navn og grund, og filerne
+ * over de 10. null, når alle kom med.
+ */
+export function filerBesked({ afviste = [], udeladte = [] }) {
+  const dele = afviste.map(({ navn, fejl }) => `${navn}: ${besked(fejl)}`);
+  if (udeladte.length) dele.push(`${besked('forMangeFiler')} Disse kom ikke med: ${udeladte.join(', ')}.`);
+  return dele.length ? dele.join(' ') : null;
 }
 
 /** Optagedatoen: filens ændringsdato, når den er gyldig og ikke i fremtiden, ellers nu. */

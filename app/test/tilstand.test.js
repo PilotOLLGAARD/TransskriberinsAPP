@@ -6,8 +6,8 @@ test('optager bliver gemt og afbrudt efter genstart', () => {
   assert.deepEqual(efterGenstart({ id: 'a', status: STATUS.OPTAGER }), { id: 'a', status: STATUS.GEMT, afbrudt: true });
 });
 
-test('sender bliver netfejl efter genstart', () => {
-  assert.deepEqual(efterGenstart({ id: 'a', status: STATUS.SENDER }), { id: 'a', status: STATUS.FEJL, fejlType: 'net' });
+test('sender bliver stoppet efter genstart: appen blev lukket, det var ikke nettet', () => {
+  assert.deepEqual(efterGenstart({ id: 'a', status: STATUS.SENDER }), { id: 'a', status: STATUS.FEJL, fejlType: 'stoppet' });
 });
 
 test('sender-mail bliver tekst-klar med advarsel efter genstart', () => {
