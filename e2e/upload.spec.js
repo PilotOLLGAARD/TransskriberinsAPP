@@ -270,7 +270,7 @@ test('en fil, der ikke kan klippes, og som er over 2½ time, sendes ikke: besked
   await side.reload();
   await knap(side, 'Navngiv og send').click();
   await knap(side, 'Send').click();
-  await vis(side, FOR_LANG);
+  await vis(side, 'Lyden er over 2½ time, og appen kan ikke dele den i stykker, så den kan ikke sendes.');
   assert.equal((await tal(miljoe)).geminiKald, foer.geminiKald);
   assert.equal(await knap(side, 'Prøv igen').count(), 0);
   assert.equal((await lydSha(side, 'lang')).bytes, 11);
