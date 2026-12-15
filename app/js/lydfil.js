@@ -179,6 +179,16 @@ export async function hentDeltFil({ caches = globalThis.caches, adresse = global
 }
 
 /**
+ * Ét stykke af filen som bytes. Fejlen 15. dec. 2026: iPhone (Safari 27.2) gemte et Blob-udsnit af en valgt fil med
+ * filens første bytes i stedet for udsnittets, så alt efter de første 8 MB var forkert, og Google kunne ikke læse lyden.
+ * Bytes læses derfor fra udsnittet og gemmes; kun ét stykke (8 MB) ligger i hukommelsen ad gangen.
+ * Kan filen ikke læses, kastes en fejl, som giver filKanIkkeLaeses.
+ */
+async function laesStykke(fil, fra) {
+  return fil.slice(fra, Math.min(fra + STYKKE_BYTES, fil.size)).arrayBuffer();
+}
+
+/**
  * Gemmer filen som en note med lyden i stykker, byte for byte, før noget sendes. Noten er ikke navngivet.
  * Mens den gemmes, står den som optager med låsen holdt, så ingen anden fane sender en halv fil.
  * Går det galt, slettes det halvt gemte. Filen ligger stadig, hvor brugeren valgte den.
@@ -193,11 +203,9 @@ export async function gemFil({ lager, fil, kontrol, titel = '', id = crypto.rand
     oprettet = true;
     let gemt = 0;
     for (let nr = 0, fra = 0; fra < fil.size; nr++, fra += STYKKE_BYTES) {
-      // Et Blob-udsnit, ikke bytes: browseren kopierer det til lageret på disk uden at læse det ind i
-      // hukommelsen. Kan filen ikke læses, fejler skrivningen og giver filKanIkkeLaeses nedenfor.
-      const stykke = fil.slice(fra, Math.min(fra + STYKKE_BYTES, fil.size));
+      const stykke = await laesStykke(fil, fra);
       await lager.gemStykke(id, nr, stykke, 0);
-      gemt += stykke.size;
+      gemt += stykke.byteLength;
     }
     if (gemt !== fil.size || gemt !== kontrol.bytes) throw new LydfilFejl('filKanIkkeLaeses');
     const felter = { status: STATUS.GEMT, bytes: gemt };
@@ -230,9 +238,9 @@ export async function gemFiler({ lager, filer, titel = '', id = crypto.randomUUI
       const { fil, kontrol } = filer[del];
       let gemt = 0;
       for (let fra = 0; fra < fil.size; fra += STYKKE_BYTES) {
-        const stykke = fil.slice(fra, Math.min(fra + STYKKE_BYTES, fil.size));
+        const stykke = await laesStykke(fil, fra);
         await lager.gemStykke(id, nr++, stykke, del);
-        gemt += stykke.size;
+        gemt += stykke.byteLength;
       }
       if (gemt !== fil.size || gemt !== kontrol.bytes) throw new LydfilFejl('filKanIkkeLaeses');
       ialt += gemt;

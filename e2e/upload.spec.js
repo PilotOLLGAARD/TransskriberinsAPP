@@ -137,25 +137,25 @@ test('en m4a gemmes byte for byte før afsendelse, navneskærmen viser filen, og
   await kontekst.close();
 });
 
-test('en fil på 20 MB gemmes som Blob-stykker og når serveren byte for byte i rigtig rækkefølge', async () => {
+test('en fil på 20 MB gemmes som bytes i stykker og når serveren byte for byte i rigtig rækkefølge', async () => {
   const { kontekst, side } = await nyTelefon(miljoe);
   await logInd(side);
   const fil = await upload(side, { name: 'Stor.m4a', buffer: m4a(20 * KB * KB) });
   const felt = side.getByLabel(FELT);
   await felt.waitFor({ timeout: 30000 });
-  // Stykkerne er Blob-udsnit, som browseren lægger på disk. Intet er læst ind som rå bytes.
+  // Stykkerne er bytes, ikke Blob-udsnit af filen: på iPhone gemte et udsnit filens første bytes (fejlen 15. dec. 2026).
   const stykker = await side.evaluate(() => new Promise((ok, fejl) => {
     const r = indexedDB.open('transskribering');
     r.onerror = () => fejl(r.error);
     r.onsuccess = () => {
       const g = r.result.transaction('stykker').objectStore('stykker').getAll();
-      g.onsuccess = () => { ok(g.result.map((s) => ({ nr: s.nr, blob: s.bytes instanceof Blob, bytes: s.bytes.size }))); r.result.close(); };
+      g.onsuccess = () => { ok(g.result.map((s) => ({ nr: s.nr, blob: s.bytes instanceof Blob, bytes: s.bytes.byteLength }))); r.result.close(); };
       g.onerror = () => fejl(g.error);
     };
   }));
   const MB8 = 8 * KB * KB;
   assert.deepEqual(stykker, [
-    { nr: 0, blob: true, bytes: MB8 }, { nr: 1, blob: true, bytes: MB8 }, { nr: 2, blob: true, bytes: fil.length - 2 * MB8 },
+    { nr: 0, blob: false, bytes: MB8 }, { nr: 1, blob: false, bytes: MB8 }, { nr: 2, blob: false, bytes: fil.length - 2 * MB8 },
   ]);
   const [n] = await noter(side);
   assert.deepEqual(await lydSha(side, n.id), { bytes: fil.length, sha: sha(fil) });

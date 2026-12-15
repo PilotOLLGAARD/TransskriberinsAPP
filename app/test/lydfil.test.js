@@ -155,8 +155,9 @@ function falskLager({ fuldVed = null } = {}) {
     },
     async gemStykke(id, nr, bytes, del = 0) {
       if (fuldVed !== null && nr >= fuldVed) throw new DOMException('fuld', 'QuotaExceededError');
-      // Et Blob-udsnit af filen: browseren lægger det på disk, så en stor fil aldrig ligger i hukommelsen.
-      assert.ok(bytes instanceof Blob, 'stykket gemmes som Blob');
+      // Fejlen 15. dec. 2026: iPhone (Safari 27.2) gemte et Blob-udsnit af en valgt fil med filens første bytes i stedet
+      // for udsnittets. Stykket gemmes derfor som bytes (ArrayBuffer), læst fra udsnittet.
+      assert.ok(bytes instanceof ArrayBuffer, 'stykket gemmes som bytes, ikke som Blob-udsnit');
       stykker.push({ id, nr, bytes, del });
     },
     async opdaterNote(id, felter) { Object.assign(noter.get(id), felter); },
@@ -221,21 +222,25 @@ test('fuldt lager: intet halvt gemt bliver liggende, og fejlen er pladsTom', asy
   assert.equal(frigivet, true);
 });
 
-test('stykkerne læses ikke ind i hukommelsen, når de gemmes', async () => {
-  const f = fil(new Uint8Array(2 * STYKKE_BYTES + 5).fill(9));
-  const laest = [];
+test('15. dec.: hvert stykke er læst fra sit eget udsnit, ét ad gangen, så kun ét stykke ligger i hukommelsen', async () => {
+  const bytes = new Uint8Array(2 * STYKKE_BYTES + 5);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = (i >> 20) + 1;
+  const f = fil(bytes);
+  const haendelser = [];
   const vagt = {
     name: f.name, type: f.type, size: f.size, lastModified: f.lastModified,
-    slice: (...a) => {
-      const b = f.slice(...a);
-      for (const m of ['arrayBuffer', 'text', 'stream', 'bytes']) b[m] = () => { laest.push(m); throw new Error('læst'); };
-      return b;
+    slice: (a, b) => {
+      const u = f.slice(a, b);
+      return { size: u.size, arrayBuffer: async () => { haendelser.push(`læs ${a}`); return u.arrayBuffer(); } };
     },
   };
   const lager = falskLager();
+  const gem = lager.gemStykke.bind(lager);
+  lager.gemStykke = async (id, nr, ...rest) => { haendelser.push(`gem ${nr}`); return gem(id, nr, ...rest); };
   await gemFil({ lager, fil: vagt, kontrol: { ok: true, format: 'm4a', mime: 'audio/mp4', varighedMs: null, bytes: f.size, filnavn: f.name } });
-  assert.deepEqual(laest, []);
-  assert.deepEqual(lager.stykker.map((s) => s.bytes.size), [STYKKE_BYTES, STYKKE_BYTES, 5]);
+  assert.deepEqual(haendelser, ['læs 0', 'gem 0', `læs ${STYKKE_BYTES}`, 'gem 1', `læs ${2 * STYKKE_BYTES}`, 'gem 2']);
+  assert.deepEqual(lager.stykker.map((s) => s.bytes.byteLength), [STYKKE_BYTES, STYKKE_BYTES, 5]);
+  lager.stykker.forEach((s, k) => assert.deepEqual(new Uint8Array(s.bytes), bytes.subarray(k * STYKKE_BYTES, (k + 1) * STYKKE_BYTES), `stykke ${k}`));
 });
 
 test('en fil, der ikke kan læses undervejs, efterlader intet', async () => {
@@ -387,7 +392,7 @@ test('gemFiler gemmer hver fil som sin egen del med navn, type og længde, i den
   assert.equal(n.bytes, a.size + b.size);
   assert.equal(n.oprettet, 5000, 'første fils dato');
   assert.deepEqual(lager.stykker.map((s) => [s.nr, s.del]), [[0, 0], [1, 1]]);
-  assert.deepEqual(new Uint8Array(await lager.stykker[1].bytes.arrayBuffer()), MP3);
+  assert.deepEqual(new Uint8Array(lager.stykker[1].bytes), MP3);
 });
 
 test('gemFiler: ukendt længde på én fil giver ingen samlet længde', async () => {
