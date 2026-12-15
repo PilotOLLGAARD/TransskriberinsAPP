@@ -98,3 +98,23 @@ Klasser: **B** tekst kan mangle uden markering eller være opdigtet, **C** forke
 ### F4. iPhone Safari er ikke afprøvet med formaterne
 - Playwright-WebKit på Windows har ingen lyd. Varighed, afkodning og WAV-trinnet er kun afprøvet i Chromium. Afkodning af en hel Ogg på 100 min. og derover fejler i Chromium på pc, og grænsen på en iPhone er sandsynligvis lavere (se D4).
 - Forslag: prøv de syntetiske testfiler på en rigtig iPhone.
+
+### F5. En m4a med to lydspor
+- Over 35 min. tager bidderne kun det første lydspor (`app/js/opdeling/mp4.js`). Under 35 min. sendes filen hel, og Google læste kun det første spor: med en tone i spor 1 og tale i spor 2 kom der opdigtet tekst (afprøvet 15. dec. 2026, 25 s). Meget sjældent fra telefoner.
+- Forslag: vælg lydsporet med tale, eller afvis filer med flere lydspor ved upload.
+
+### F6. En video-mp4 under 35 min. sendes hel med videosporet
+- Google læste en syntetisk Teams-mp4 med video (afprøvet 15. dec. 2026), men afviser Google en rigtig, går appen direkte til WAV uden at prøve en mp4 med kun lyd.
+- Forslag: har filen andre spor end lyd, send en bid over hele længden (`lavBid`), som kun har lydsporet.
+
+### F7. Ingen 4-timersgrænse efter klipningen
+- Længden tælles nu fra rammerne ved upload, også når browseren ikke kan måle den. Men `planForDel` (`app/js/forloeb.js`) sammenligner ikke indeksets længde med 4 timer, så en gammel note uden længde går igennem.
+- Forslag: giv `forLang` i `planForDel`, når indekset er over 4 timer.
+
+### F8. Fragmenteret mp4 med base-data-offset og m4a med afskåret mdat
+- Den første kan ikke klippes og sendes hel (højst 2½ time). Den anden har en længde i browseren, der er længere end lyden, og sendes hel med forkert længde i referatet. Uvist, hvilke apps der skriver sådan.
+
+### F9. Små ting
+- En tom fil fra del-menuen (Android) afvises i `app/sw.js` og får "ikke en lydfil" i stedet for "kunne ikke læses". Upload lydfil giver nu den rigtige besked.
+- `ACCEPT` i `app/js/lydfil.js` mangler `.mp4`, `.3gp` og `.opus`, så filvælgeren kan gråne Teams-mp4 og 3gp ud (ikke afprøvet på telefon).
+- En WAV med 6 kanaler giver WAV-bidder på 172 MB pr. 5 min.; kommentaren i `app/js/omkodning.js` siger højst ca. 86 MB.
