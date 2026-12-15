@@ -40,7 +40,7 @@ test('fundet de kendte fejltyper i koden', () => {
   const typer = alleFejltyper();
   for (const t of ['net', 'login', 'adgang', 'tjeneste', 'kanIkkeBehandles', 'ingenTale', 'mailFejl', 'mailUkendt',
     'mikrofonNaegtet', 'kanIkkeOptage', 'ingenFlereDele', 'plads', 'pladsTom', 'pladsMangler', 'lagerTom', 'maksNaaet', 'tomOptagelse', 'afbrudt',
-    'ikkeLydfil', 'forStorFil', 'filKanIkkeLaeses']) {
+    'ikkeLydfil', 'forStorFil', 'filKanIkkeLaeses', 'wavKodning']) {
     assert.ok(typer.has(t), `${t} blev ikke fundet`);
   }
 });
@@ -96,6 +96,7 @@ test('beskederne om lange optagelser og flere filer', () => {
   assert.equal(BESKEDER.maksNaaetKort, 'Optagelsen stoppede efter 59 minutter. Det indtalte er gemt.');
   assert.equal(BESKEDER.forLang, 'Lydfilen er længere end 4 timer. Del den op i en anden app, og upload delene sammen.');
   assert.equal(BESKEDER.forLangFormat, 'Lydfiler i dette format kan højst være 2½ time. Gem optagelsen som m4a eller mp3, og prøv igen.');
+  assert.equal(BESKEDER.wavKodning, 'Lydfilen er gemt i en slags wav, som ikke kan bruges. Gem den som m4a, mp3 eller almindelig wav, og prøv igen. Kontakt Rasmus Winther på rw@ollgaard.dk, hvis du ikke kan.');
   assert.equal(BESKEDER.forMangeFiler, 'Du kan højst vælge 10 lydfiler ad gangen.');
   assert.equal(BESKEDER.samletForLang, 'Lydfilerne er tilsammen længere end 4 timer.');
   // Konkret grund og Prøv igen (fejlen 30. nov. 2026 stod uden knap og uden grund).

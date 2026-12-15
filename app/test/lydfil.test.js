@@ -61,6 +61,34 @@ test('en lydfil godkendes med format, MIME og varighed', async () => {
   assert.deepEqual(k, { ok: true, format: 'm4a', mime: 'audio/x-m4a', varighedMs: 47 * 60 * 1000, bytes: M4A.length, filnavn: 'Ny optagelse 14.m4a' });
 });
 
+/** En WAV med fmt-delens kodning (1 = PCM, 0x11 = IMA-ADPCM, 0xFFFE = udvidet med underformat). */
+function wavMedKodning(kodning, { underformat = 0, list = false } = {}) {
+  const fmtStr = kodning === 0xfffe ? 40 : 16;
+  const listDel = list ? [...tekst('LIST'), 4, 0, 0, 0, ...tekst('INFO')] : [];
+  const b = new Uint8Array(12 + listDel.length + 8 + fmtStr + 8 + 16);
+  const v = new DataView(b.buffer);
+  b.set(tekst('RIFF'), 0); b.set(tekst('WAVE'), 8); b.set(listDel, 12);
+  const p = 12 + listDel.length;
+  b.set(tekst('fmt '), p); v.setUint32(p + 4, fmtStr, true);
+  v.setUint16(p + 8, kodning, true); v.setUint16(p + 10, 1, true); v.setUint32(p + 12, 8000, true);
+  v.setUint32(p + 16, 16000, true); v.setUint16(p + 20, 2, true); v.setUint16(p + 22, 16, true);
+  if (kodning === 0xfffe) v.setUint16(p + 32, underformat, true);
+  b.set(tekst('data'), p + 8 + fmtStr); v.setUint32(p + 12 + fmtStr, 16, true);
+  return b;
+}
+
+test('wav: kun kodninger, Google kan læse, godtages; IMA-ADPCM gav opdigtet tekst hos Google (15. dec. 2026)', async () => {
+  const k = (b) => kontrollerFil(fil(b, 'Diktafon.wav', 'audio/wav'), { laesVarighed: altid(60000) });
+  // PCM, MS-ADPCM, float, A-law, µ-law, mp3 i wav og udvidet PCM/float er afprøvet hos Google.
+  for (const kodning of [1, 2, 3, 6, 7, 0x55]) assert.equal((await k(wavMedKodning(kodning))).ok, true, String(kodning));
+  for (const underformat of [1, 3]) assert.equal((await k(wavMedKodning(0xfffe, { underformat }))).ok, true, `udvidet ${underformat}`);
+  assert.equal((await k(wavMedKodning(1, { list: true }))).ok, true, 'LIST før fmt');
+  // IMA-ADPCM (0x11), GSM 6.10 (0x31), G.726 (0x64) og udvidet med ukendt underformat afvises.
+  for (const kodning of [0x11, 0x31, 0x64]) assert.deepEqual(await k(wavMedKodning(kodning)), { ok: false, fejl: 'wavKodning' }, String(kodning));
+  assert.deepEqual(await k(wavMedKodning(0x11, { list: true })), { ok: false, fejl: 'wavKodning' });
+  assert.deepEqual(await k(wavMedKodning(0xfffe, { underformat: 0x11 })), { ok: false, fejl: 'wavKodning' });
+});
+
 test('mp3: længden tælles fra rammerne, for browseren gætter forkert på mp3 med skiftende bitrate uden Xing', async () => {
   const tone = new Uint8Array(readFileSync(new URL('./lyd/tone.mp3', import.meta.url)));
   // Browseren siger 5 timer (gættet ud fra bitraten i starten); filen er kort.

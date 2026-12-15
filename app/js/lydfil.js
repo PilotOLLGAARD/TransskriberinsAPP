@@ -61,6 +61,27 @@ export function genkendFormat(b) {
   return null;
 }
 
+// WAV-kodninger, Google kan læse (afprøvet 15. dec. 2026): PCM, MS-ADPCM, float, A-law, µ-law og mp3 i wav.
+// IMA-ADPCM (fx fra ældre diktafoner) gav ingen fejl, men opdigtet tekst. Ukendte kodninger afvises derfor.
+const WAV_KODNINGER = new Set([1, 2, 3, 6, 7, 0x55]);
+const WAV_UDVIDET = 0xfffe;
+
+/** fmt-delens kodning i en WAV (underformatet, når den er udvidet), eller null, når fmt ikke findes i b. */
+function wavKodning(b) {
+  const l32 = (i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16)) + b[i + 3] * 0x1000000;
+  for (let p = 12; p + 8 <= b.length; ) {
+    if (erTekst(b, p, 'fmt ')) {
+      if (p + 10 > b.length) return null;
+      const kodning = b[p + 8] | (b[p + 9] << 8);
+      if (kodning !== WAV_UDVIDET) return kodning;
+      return p + 34 <= b.length ? b[p + 32] | (b[p + 33] << 8) : null;
+    }
+    const str = l32(p + 4);
+    p += 8 + str + (str & 1);
+  }
+  return null;
+}
+
 function mimeFor(fil, format) {
   const egen = String(fil.type || '').split(';')[0].trim().toLowerCase();
   return KENDTE_TYPER[egen] === format ? egen : MIME[format];
@@ -122,6 +143,16 @@ export async function kontrollerFil(fil, { laesVarighed = laesVarighedIBrowser, 
   }
   const format = genkendFormat(start);
   if (!format) return { ok: false, fejl: 'ikkeLydfil' };
+  if (format === 'wav') {
+    let hoved;
+    try {
+      hoved = new Uint8Array(await fil.slice(0, 64 * 1024).arrayBuffer());
+    } catch {
+      return { ok: false, fejl: 'filKanIkkeLaeses' };
+    }
+    const kodning = wavKodning(hoved);
+    if (kodning !== null && !WAV_KODNINGER.has(kodning)) return { ok: false, fejl: 'wavKodning' };
+  }
   const mime = mimeFor(fil, format);
   // MP3: browseren gætter længden ud fra bitraten i starten, når filen skifter bitrate uden et Xing-hoved
   // (en fil på 1 time kunne blive til 5 timer). Rammerne tælles derfor, og browserens tal bruges kun, hvis det ikke kan.

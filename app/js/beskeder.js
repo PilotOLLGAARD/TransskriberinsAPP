@@ -37,6 +37,7 @@ export const BESKEDER = {
   ikkeLydfil: 'Filen er ikke en lydfil, appen kan bruge. Brug m4a, mp3, wav, ogg eller webm.',
   forStorFil: 'Filen er for stor. Den må højst fylde 500 MB. Gem optagelsen som m4a eller mp3, og prøv igen.',
   forLang: 'Lydfilen er længere end 4 timer. Del den op i en anden app, og upload delene sammen.',
+  wavKodning: 'Lydfilen er gemt i en slags wav, som ikke kan bruges. Gem den som m4a, mp3 eller almindelig wav, og prøv igen. Kontakt Rasmus Winther på rw@ollgaard.dk, hvis du ikke kan.',
   forLangFormat: 'Lydfiler i dette format kan højst være 2½ time. Gem optagelsen som m4a eller mp3, og prøv igen.',
   forMangeFiler: 'Du kan højst vælge 10 lydfiler ad gangen.',
   samletForLang: 'Lydfilerne er tilsammen længere end 4 timer.',
