@@ -13,6 +13,9 @@ const SAMTIDIGE_BIDDER = 3;
 const SMAA_TRIN = (bidder) => [bidder.smaaBidMs, bidder.smaaBidMs / 2];
 // Google kunne ikke bruge lyden (400) eller filteret afviste den. Så prøves den i småbidder.
 const PROEV_SMAA = new Set(['kanIkkeBehandles', 'blokeret']);
+// Så meget kortere end bidden må afkodet lyd være (mindst 2 % af bidden), før resten står som hul: afkodere taber
+// et øjeblik i enderne, og en fils målte længde kan være lidt for lang.
+const REST_TOLERANCE_MS = 3000;
 // Midlertidige fejl ventes ud så længe, før noten fejler. Login, dagsgrænse og formatfejl ventes ikke ud.
 const VENT_MS = [20000, 60000];
 const VENTES_UD = new Set(['net', 'tjeneste']);
@@ -208,7 +211,7 @@ export function lavForloeb({
     // igen: bidden mangler, og det står i referatet. Prøv igen prøver den.
     for (const t of Object.values(tilstand)) for (const b of [...blade(t)]) if (b.svar?.afkoder) saetSvar(t, b.sti, { mangler: true, tekst: '', ulaeselig: true });
     if (note.status === STATUS.FEJL && PROEV_SMAA.has(note.fejlType)) {
-      for (const t of Object.values(tilstand)) for (const b of [...blade(t)]) if (b.svar?.mangler && !b.svar.tom) saetSvar(t, b.sti, undefined);
+      for (const t of Object.values(tilstand)) for (const b of [...blade(t)]) if (b.svar?.mangler && !b.svar.tom && !b.svar.rest) saetSvar(t, b.sti, undefined);
     }
     // Alle deles lyd i én gennemgang af lageret. En del uden lyd (appen lukket lige efter Fortsæt) er ikke med.
     const kildePr = await lager.lavKilder(id);
@@ -364,8 +367,17 @@ export function lavForloeb({
             overlapMs: k === 0 ? bid.overlapMs : s.overlapMs, wav: { kilde: kb, fraMs: s.startMs, tilMs: Math.min(s.slutMs, afk.varighedMs) },
           }));
         tal.wav += wavPlan.length;
-        saetSvar(tilstand[d], sti, { smaa: { plan: wavPlan, tekster: {} } });
-        for (const s of wavPlan) ventende.push({ d, bid: s, sti: [...sti, s.nr] });
+        // Gav afkodningen kortere lyd end bidden (fx en afkortet fil), står resten som hul med tidsrum i stedet for at
+        // forsvinde uden et ord. Den sendes aldrig: den findes ikke i den afkodede lyd.
+        const forventetMs = Number.isFinite(bid.slutMs) ? bid.slutMs - bid.startMs : null;
+        const tekster = {};
+        if (forventetMs !== null && forventetMs - afk.varighedMs > Math.max(REST_TOLERANCE_MS, forventetMs * 0.02)) {
+          const nr = wavPlan.length;
+          wavPlan.push({ nr, startMs: bid.startMs + afk.varighedMs, slutMs: bid.slutMs, overlapMs: 0, rest: true });
+          tekster[nr] = { mangler: true, tekst: '', ulaeselig: true, rest: true };
+        }
+        saetSvar(tilstand[d], sti, { smaa: { plan: wavPlan, tekster } });
+        for (const s of wavPlan) if (!s.rest) ventende.push({ d, bid: s, sti: [...sti, s.nr] });
         await gem();
         meld();
         vaek();
