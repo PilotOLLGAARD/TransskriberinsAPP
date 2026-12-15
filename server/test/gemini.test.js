@@ -1167,3 +1167,13 @@ test('en fil, Google ikke kunne behandle (FAILED), giver formatfejl uden transsk
   await assert.rejects(lav(hent).transskriber(lyd(), langLyd()), (e) => e.kode === 'format' && e.googleGrund === 'fil-fejlet' && e.trin === 'upload');
   assert.ok(!kald.some((k) => k.url.endsWith('/v1beta/interactions')));
 });
+
+test('Flash rammer minutgrænsen, og Transcribe har brugt dagens kald: Flashs fejl gives videre, ikke kvote', async () => {
+  // Fund 15. dec. 2026: brugeren fik "Prøv igen i morgen", selvom Flash virker igen om et øjeblik.
+  const { hent, kald } = falskHent({ interaktion: perModel({ flash: () => json(429, KVOTE), transcribe: () => json(429, DAGSGRAENSE) }) });
+  await assert.rejects(
+    lav(hent, { foerst: 'flash' }).transskriber(lyd(), valg('audio/mp4', { varighedSek: 60 })),
+    (e) => e.kode !== 'kvote' && e.status === 429,
+  );
+  assert.deepEqual([...new Set(modelIKald(kald))], ['gemini-3.8-flash', 'gemini-3.5-transcribe']);
+});

@@ -390,7 +390,8 @@ function lavGemini({
               return { tekst: await transskriberFil(TRANSCRIBE, fil, type, samlet, frist, { vent429: grund === 'blokeret' && !lang }) };
             } catch (fejl) {
               // Blokeret indhold er ikke midlertidigt: brugeren skal have den fejl, ikke en, der lokker til nye betalte forsøg.
-              throw grund === 'blokeret' ? e : fejl;
+              // Har Transcribe brugt dagens kald, mens Flash kun ramte minutgrænsen, er Flashs fejl den rigtige: den går over.
+              throw grund === 'blokeret' || fejl?.kode === 'kvote' ? e : fejl;
             }
           }
         }
