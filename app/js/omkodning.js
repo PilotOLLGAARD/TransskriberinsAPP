@@ -56,10 +56,43 @@ function mp3Format(b) {
   return null;
 }
 
+/** WAV: fmt-delen (kan ligge efter fx en LIST-del). */
+function wavFormat(b) {
+  const l32 = (i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16)) + b[i + 3] * 0x1000000;
+  for (let p = 12; p + 8 <= b.length && p < 1024 * 1024; ) {
+    const str = l32(p + 4);
+    if (tekst(b, p) === 'fmt ' && p + 24 <= b.length) {
+      return { rate: l32(p + 12) || null, kanaler: (b[p + 10] | (b[p + 11] << 8)) || null, bits: (b[p + 22] | (b[p + 23] << 8)) || null };
+    }
+    p += 8 + str + (str & 1);
+  }
+  return null;
+}
+
+/** FLAC: STREAMINFO lige efter "fLaC" (20 bit samplerate, 3 bit kanaler - 1, 5 bit bitdybde - 1). */
+function flacFormat(b) {
+  if (b.length < 22) return null;
+  const rate = (b[18] << 12) | (b[19] << 4) | (b[20] >> 4);
+  const kanaler = ((b[20] >> 1) & 7) + 1;
+  const bits = (((b[20] & 1) << 4) | (b[21] >> 4)) + 1;
+  return { rate: rate || null, kanaler, bits };
+}
+
+/** AAC i ADTS: samplerate-indeks og kanaler i den første rammes hoved. */
+function adtsFormat(b) {
+  const RATER = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+  const rate = RATER[(b[2] >> 2) & 0xf] ?? null;
+  const kanaler = ((b[2] & 1) << 2) | (b[3] >> 6);
+  return { rate, kanaler: kanaler || null, bits: null };
+}
+
 /** Lydens egen samplerate, kanaler og bitdybde ud fra filens bytes, så afkodningen aldrig nedsampler. */
 export function lydensFormat(b, mime = '') {
   const m = String(mime).split(';')[0].trim().toLowerCase();
   if (tekst(b, 4) === 'ftyp') return mp4Format(b);
+  if (tekst(b, 0) === 'RIFF' && tekst(b, 8) === 'WAVE') return wavFormat(b);
+  if (tekst(b, 0) === 'fLaC') return flacFormat(b);
+  if (b[0] === 0xff && (b[1] & 0xf6) === 0xf0) return adtsFormat(b);
   if (m === 'audio/mpeg' || m === 'audio/mp3' || (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33)) return mp3Format(b);
   // Opus (WebM, Ogg) afkodes altid ved 48 kHz.
   if (/webm|ogg|opus/.test(m)) return { rate: 48000, kanaler: null, bits: null };

@@ -2,7 +2,8 @@
 // præcis de samme prøver. Klippes kun mellem hele prøver (blockAlign).
 
 const tekst = (b, i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
-const u32 = (b, i) => b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] * 0x1000000);
+// Uden fortegn: en størrelse på 2 GB eller derover (fx 0xFFFFFFFF) må ikke blive negativ.
+const u32 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16)) + b[i + 3] * 0x1000000;
 
 export async function lavIndeks(kilde) {
   const start = await kilde.laes(0, 12);
@@ -21,8 +22,8 @@ export async function lavIndeks(kilde) {
       const byteRate = u32(fmt, 16);
       if (!blockAlign || !byteRate || byteRate % blockAlign) return null;
       const fra = pos + 8;
-      // Nogle optagere skriver ikke størrelsen færdig. Så gælder filens slutning.
-      const raa = Math.min(str, kilde.stoerrelse - fra);
+      // Nogle optagere skriver ikke størrelsen færdig (0 eller 0xFFFFFFFF). Så gælder filens slutning.
+      const raa = str === 0 ? kilde.stoerrelse - fra : Math.min(str, kilde.stoerrelse - fra);
       const stoerrelse = raa - (raa % blockAlign);
       if (stoerrelse <= 0) return null;
       const enheder = [];

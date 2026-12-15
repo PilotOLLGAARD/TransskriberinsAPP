@@ -17,6 +17,37 @@ test('lydensFormat: samplerate og kanaler fra MP4 og MP3, så afkodningen ikke n
   assert.equal(lydensFormat(new Uint8Array(100), 'audio/x-ukendt'), null);
 });
 
+test('lydensFormat: samplerate, kanaler og bitdybde fra WAV, FLAC og AAC (ADTS), så 96 kHz og 24 bit bevares', () => {
+  const wav = new Uint8Array(44);
+  const v = new DataView(wav.buffer);
+  wav.set(new TextEncoder().encode('RIFF'), 0); wav.set(new TextEncoder().encode('WAVEfmt '), 8);
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true); v.setUint32(24, 96000, true);
+  v.setUint32(28, 96000 * 6, true); v.setUint16(32, 6, true); v.setUint16(34, 24, true);
+  wav.set(new TextEncoder().encode('data'), 36);
+  assert.deepEqual(lydensFormat(wav, 'audio/wav'), { rate: 96000, kanaler: 2, bits: 24 });
+  // En LIST-del før fmt springes over.
+  const medList = new Uint8Array(56);
+  medList.set(wav.slice(0, 12), 0); medList.set(new TextEncoder().encode('LIST'), 12); medList[16] = 4; medList.set(new TextEncoder().encode('INFO'), 20);
+  medList.set(wav.slice(12, 44), 24);
+  assert.deepEqual(lydensFormat(medList, ''), { rate: 96000, kanaler: 2, bits: 24 });
+
+  // FLAC: STREAMINFO med 96 kHz, 2 kanaler, 24 bit (20 bit rate, 3 bit kanaler-1, 5 bit bits-1).
+  const flac = new Uint8Array(42);
+  flac.set(new TextEncoder().encode('fLaC'), 0);
+  flac[4] = 0x80; flac[7] = 34;
+  const rate = 96000, kan = 2, bits = 24;
+  flac[18] = (rate >> 12) & 0xff; flac[19] = (rate >> 4) & 0xff;
+  flac[20] = ((rate & 0xf) << 4) | ((kan - 1) << 1) | ((bits - 1) >> 4);
+  flac[21] = ((bits - 1) & 0xf) << 4;
+  assert.deepEqual(lydensFormat(flac, 'audio/flac'), { rate: 96000, kanaler: 2, bits: 24 });
+
+  // ADTS: samplerate-indeks 3 = 48 kHz, 2 kanaler.
+  const adts = new Uint8Array([0xff, 0xf1, (1 << 6) | (3 << 2), 2 << 6, 0, 0, 0]);
+  assert.deepEqual(lydensFormat(adts, 'audio/aac'), { rate: 48000, kanaler: 2, bits: null });
+  const adts22 = new Uint8Array([0xff, 0xf1, (1 << 6) | (7 << 2), 1 << 6, 0, 0, 0]);
+  assert.equal(lydensFormat(adts22, '').rate, 22050);
+});
+
 test('afkod: konteksten laves med lydens egen samplerate, og alle kanaler kommer med', async () => {
   const rater = [];
   const kanaler = [new Float32Array([0, 0.5]), new Float32Array([0, -0.5])];

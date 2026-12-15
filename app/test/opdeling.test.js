@@ -57,7 +57,7 @@ test('kanKlippes: m4a, mp4, webm, mp3 og wav, men ikke ogg, flac og aac', () => 
 
 // WAV
 
-function wav(sek, { rate = 8000, kanaler = 1, ekstraChunk = false } = {}) {
+function wav(sek, { rate = 8000, kanaler = 1, ekstraChunk = false, dataStr } = {}) {
   const data = new Uint8Array(sek * rate * kanaler * 2);
   for (let i = 0; i < data.length; i++) data[i] = (i * 7 + (i >> 9)) & 0xff;
   const fmt = new DataView(new ArrayBuffer(24));
@@ -66,7 +66,7 @@ function wav(sek, { rate = 8000, kanaler = 1, ekstraChunk = false } = {}) {
   fmt.setUint32(16, rate * kanaler * 2, true); fmt.setUint16(20, kanaler * 2, true); fmt.setUint16(22, 16, true);
   const liste = ekstraChunk ? [new TextEncoder().encode('LIST'), new Uint8Array([4, 0, 0, 0]), new TextEncoder().encode('INFO')] : [];
   const dataHoved = new DataView(new ArrayBuffer(8));
-  dataHoved.setUint32(0, 0x64617461); dataHoved.setUint32(4, data.length, true);
+  dataHoved.setUint32(0, 0x64617461); dataHoved.setUint32(4, dataStr ?? data.length, true);
   const krop = [new TextEncoder().encode('WAVE'), new Uint8Array(fmt.buffer), ...liste, new Uint8Array(dataHoved.buffer), data];
   const riff = new DataView(new ArrayBuffer(8));
   riff.setUint32(0, 0x52494646); riff.setUint32(4, krop.reduce((s, d) => s + d.length, 0), true);
@@ -93,6 +93,14 @@ test('wav: en bid har sit eget hoved og præcis originalens prøver', async () =
   const ud = await bytes(b);
   const fra = (plan[1].startMs / 1000) * 16000;
   assert.deepEqual(ud.slice(-16000 * 12), data.slice(fra, fra + 16000 * 12));
+});
+
+test('wav: en optager, der ikke skrev datastørrelsen færdig (0xFFFFFFFF eller 0), klippes til filens slutning', async () => {
+  for (const dataStr of [0xffffffff, 0x80000000, 0]) {
+    const i = await lavIndeks(blobKilde(wav(30, { dataStr }).blob), 'audio/wav');
+    assert.ok(i, `datastørrelse ${dataStr}`);
+    assert.equal(i.varighedMs, 30000);
+  }
 });
 
 // MP3
