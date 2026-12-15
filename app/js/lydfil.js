@@ -135,6 +135,8 @@ async function varighedMedGraense(laesVarighed, fil, ms) {
  */
 export async function kontrollerFil(fil, { laesVarighed = laesVarighedIBrowser, tidsgraenseMs = VARIGHED_TIDSGRAENSE_MS, laesRammeVarighed = rammeVarighed } = {}) {
   if (fil.size > MAKS_BYTES) return { ok: false, fejl: 'forStorFil' };
+  // En tom fil er typisk en fil i iCloud eller OneDrive, der ikke er hentet ned på telefonen.
+  if (fil.size === 0) return { ok: false, fejl: 'filKanIkkeLaeses' };
   let start;
   try {
     start = new Uint8Array(await fil.slice(0, 64).arrayBuffer());
@@ -156,8 +158,12 @@ export async function kontrollerFil(fil, { laesVarighed = laesVarighedIBrowser, 
   const mime = mimeFor(fil, format);
   // MP3: browseren gætter længden ud fra bitraten i starten, når filen skifter bitrate uden et Xing-hoved
   // (en fil på 1 time kunne blive til 5 timer). Rammerne tælles derfor, og browserens tal bruges kun, hvis det ikke kan.
-  const varighedMs = (format === 'mp3' && (await laesRammeVarighed(fil, mime).catch(() => null))) || (await varighedMedGraense(laesVarighed, fil, tidsgraenseMs));
   const klippes = kanKlippes(mime);
+  // Kan browseren ikke måle længden (fx AMR i 3gp), tælles også den fra rammerne, så grænserne gælder.
+  const varighedMs = (format === 'mp3' && (await laesRammeVarighed(fil, mime).catch(() => null)))
+    || (await varighedMedGraense(laesVarighed, fil, tidsgraenseMs))
+    || (format !== 'mp3' && klippes && (await laesRammeVarighed(fil, mime).catch(() => null)))
+    || null;
   if (varighedMs !== null && varighedMs > (klippes ? MAKS_VARIGHED_MS : MAKS_UDELT_MS)) return { ok: false, fejl: klippes ? 'forLang' : 'forLangFormat' };
   return { ok: true, format, mime, varighedMs, bytes: fil.size, filnavn: fil.name || '' };
 }

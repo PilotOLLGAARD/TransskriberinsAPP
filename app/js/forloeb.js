@@ -477,7 +477,6 @@ export function lavForloeb({
       } catch { /* advarslen må aldrig stoppe referatet */ }
     };
 
-    await fremdrift(id, 'laver');
     const tilServer = dele.map((del, d) => {
       const t = tilstand[d];
       const bidListe = [...bladeMedReserve(t)].map(({ bid: b, svar: s }) => ({
@@ -502,6 +501,8 @@ export function lavForloeb({
       await advar('fejlet');
       throw Object.assign(new Error(ulaeselig ? 'kanIkkeBehandles' : 'blokeret'), { type: ulaeselig ? 'kanIkkeBehandles' : 'blokeret' });
     }
+    // Først nu laves referatet: kunne lyden ikke læses, er det lyden, der fejlede (trin 2), ikke referatet.
+    await fremdrift(id, 'laver');
     await advar(alle.some((b) => b.mangler && !b.tom) ? 'huller' : 'reddet');
     for (const d of tilServer) for (const b of d.bidder) delete b.tom;
     return sendReferat(

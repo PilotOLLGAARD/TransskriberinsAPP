@@ -89,6 +89,19 @@ test('wav: kun kodninger, Google kan læse, godtages; IMA-ADPCM gav opdigtet tek
   assert.deepEqual(await k(wavMedKodning(0xfffe, { underformat: 0x11 })), { ok: false, fejl: 'wavKodning' });
 });
 
+test('en tom fil (0 byte, fx fra iCloud, der ikke er hentet) kunne ikke læses; den er ikke "ikke en lydfil"', async () => {
+  assert.deepEqual(await kontrollerFil(fil(new Uint8Array(0), 'Møde.m4a'), { laesVarighed: altid(null) }), { ok: false, fejl: 'filKanIkkeLaeses' });
+});
+
+test('kan browseren ikke måle længden (fx AMR i 3gp), tælles den fra lydrammerne, så 4-timersgrænsen gælder', async () => {
+  const k = await kontrollerFil(fil(new Uint8Array(readFileSync(new URL('./lyd/tone-3gp4.m4a', import.meta.url))), 'Optagelse.3gp', 'audio/mp4'),
+    { laesVarighed: altid(null) });
+  assert.equal(k.ok, true);
+  assert.ok(k.varighedMs > 0, String(k.varighedMs));
+  // For lang ud fra rammerne: afvises.
+  assert.deepEqual(await kontrollerFil(fil(M4A), { laesVarighed: altid(null), laesRammeVarighed: async () => 5 * 3600 * 1000 }), { ok: false, fejl: 'forLang' });
+});
+
 test('mp3: længden tælles fra rammerne, for browseren gætter forkert på mp3 med skiftende bitrate uden Xing', async () => {
   const tone = new Uint8Array(readFileSync(new URL('./lyd/tone.mp3', import.meta.url)));
   // Browseren siger 5 timer (gættet ud fra bitraten i starten); filen er kort.
@@ -120,10 +133,6 @@ test('m4a med de typer, Android-apps deler med, sendes som en type, serveren ken
     assert.equal(k.format, 'm4a', type);
     assert.equal(k.mime, forventet, type);
   }
-});
-
-test('en tom delt fil afvises som ikke-lyd', async () => {
-  assert.deepEqual(await kontrollerFil(fil(new Uint8Array(0), 'tom.m4a'), { laesVarighed: altid(null) }), { ok: false, fejl: 'ikkeLydfil' });
 });
 
 test('ukendt varighed er tilladt', async () => {

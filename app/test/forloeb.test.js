@@ -1620,6 +1620,8 @@ test('en hel optagelse, der ikke kan klippes, ikke kan læses og ikke kan afkode
   await s.forloeb.behandl('a');
   assert.equal(s.t.lydKald, 1);
   assert.equal(s.lager.kort.get('a').fejlType, 'kanIkkeBehandles');
+  // Det var lyden, der ikke kunne læses, ikke referatet: trin-skærmen må ikke sige "Referatet kunne ikke laves lige nu".
+  assert.notEqual(s.lager.kort.get('a').fremdrift, 'laver');
   assert.ok(await s.lager.hentLyd('a'));
 });
 
