@@ -50,6 +50,21 @@ export async function lavIndeks(kilde, mime) {
   }
 }
 
+/**
+ * Lydens opbygning som koder (format, og for MP4 kasser, spor, codec, samplerate), til advarslen, når Google ikke kunne
+ * læse lyden. Om filen kan klippes, står i indeks. Kaster aldrig.
+ */
+export async function beskriv(kilde, mime) {
+  const format = formatFor(mime);
+  const ud = { format: format ?? 'ukendt', indeks: (await lavIndeks(kilde, mime)) ? 'ja' : 'nej' };
+  if (format !== 'mp4' || !kilde) return ud;
+  try {
+    return { ...ud, ...(await mp4.beskriv(kilde)) };
+  } catch {
+    return { ...ud, opbygning: 'ulaeselig' };
+  }
+}
+
 /** Første enhed, der starter ved eller efter tid (binær søgning). */
 function foersteFra(enheder, tidMs) {
   let lav = 0;

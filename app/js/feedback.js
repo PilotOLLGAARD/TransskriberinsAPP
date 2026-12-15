@@ -10,6 +10,7 @@ import { SendFejl, kombinerSignaler } from './transskribering.js';
 export const FEEDBACK_TIL = 'rw@ollgaard.dk';
 export const FEEDBACK_EMNE = 'Feedback på transskriberingsappen';
 export const MAKS_TEGN = 2000;
+export const ADVARSEL_EMNE = 'Advarsel fra transskriberingsappen: Google kunne ikke læse lyden';
 
 const KOE_NOEGLE = 'feedbackKoe';
 const TIDSGRAENSE_MS = 30 * 1000;
@@ -39,8 +40,41 @@ export function telefonType(ua = globalThis.navigator?.userAgent ?? '') {
   return 'Ukendt';
 }
 
+const UDFALD = {
+  reddet: 'Referatet kom igennem (lyden blev sendt i mindre bidder eller som WAV).',
+  huller: 'Referatet kom igennem med markerede huller.',
+  fejlet: 'Ingen del af lyden kunne læses. Medarbejderen har fået besked om at trykke Prøv igen.',
+};
+// Kun tal og korte koder kommer med: aldrig titel, tekst, filnavn eller mailadresser.
+const kodeTekst = (v) => String(v ?? '').replace(/[^A-Za-z0-9 .,:;_()?/+=-]/g, '?').slice(0, 120);
+
+/**
+ * Advarslen til Rasmus, når Google ikke kunne læse lyd (fejlen 15. dec. 2026). Sendes fra medarbejderens egen konto
+ * som feedback, men har kun tal og koder: udfald, længde, størrelse, format og filens opbygning.
+ */
+export function lavAdvarselTekst(info = {}) {
+  const tal = (v) => (Number.isFinite(v) ? v : '?');
+  const min = Number.isFinite(info.varighedMs) ? (info.varighedMs / 60000).toFixed(1) : '?';
+  const mb = Number.isFinite(info.bytes) ? (info.bytes / 1e6).toFixed(1) : '?';
+  const fil = info.fil && typeof info.fil === 'object'
+    ? Object.entries(info.fil).map(([k, v]) => `${kodeTekst(k)}=${kodeTekst(v)}`).join('; ')
+    : 'ukendt';
+  return [
+    UDFALD[info.udfald] ?? 'Ukendt udfald.',
+    '',
+    `Udfald: ${kodeTekst(info.udfald)}`,
+    `Kilde: ${info.kilde === 'fil' || info.kilde === 'filer' ? 'uploadet lydfil' : 'optagelse i appen'} (${tal(info.dele)} del(e))`,
+    `Længde: ${min} min., størrelse: ${mb} MB, format: ${kodeTekst(info.mime)}`,
+    `Bidder i alt: ${tal(info.bidder)}, afvist af Google: ${tal(info.afvist)}, afvist af filteret: ${tal(info.blokeret)}`,
+    `Sendt som WAV: ${tal(info.wav)} (lykkedes: ${tal(info.wavOk)}), afkodning fejlet: ${tal(info.afkodningFejlet)}, huller: ${tal(info.huller)}`,
+    `Filens opbygning: ${fil}`,
+    '',
+    'Se serverens log (gemini-fejl med googleGrund og googleBesked) omkring tidspunktet nedenfor.',
+  ].join('\n');
+}
+
 /** Mailen som ren tekst: feedbacken først, derefter app-version, telefon og hvornår den blev skrevet. */
-export function lavFeedbackMail({ tekst, version, telefon, skrevet }) {
+export function lavFeedbackMail({ tekst, version, telefon, skrevet, emne = FEEDBACK_EMNE }) {
   const dato = new Date(skrevet ?? Date.now()).toLocaleString('da-DK', {
     timeZone: TIDSZONE, day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
   });
@@ -53,7 +87,7 @@ export function lavFeedbackMail({ tekst, version, telefon, skrevet }) {
     `Skrevet: ${dato}`,
   ].join('\n');
   return {
-    subject: FEEDBACK_EMNE,
+    subject: emne,
     // Ren tekst: Outlook viser præcis det, der blev skrevet, og intet kan blive til HTML.
     body: { contentType: 'Text', content },
     toRecipients: [{ emailAddress: { address: FEEDBACK_TIL } }],
@@ -62,7 +96,7 @@ export function lavFeedbackMail({ tekst, version, telefon, skrevet }) {
 
 /** Sender feedbacken fra brugerens egen konto. Kun 202 er succes. */
 export async function sendFeedback({
-  tekst, version, telefon, skrevet, bevis, signal, hent = (...a) => fetch(...a), online = globalThis.navigator?.onLine,
+  tekst, version, telefon, skrevet, emne, bevis, signal, hent = (...a) => fetch(...a), online = globalThis.navigator?.onLine,
 }) {
   if (online === false) throw new SendFejl('net');
   let svar;
@@ -71,7 +105,7 @@ export async function sendFeedback({
       method: 'POST',
       signal: kombinerSignaler([AbortSignal.timeout(TIDSGRAENSE_MS), signal]),
       headers: { authorization: `Bearer ${bevis}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ message: lavFeedbackMail({ tekst, version, telefon, skrevet }), saveToSentItems: true }),
+      body: JSON.stringify({ message: lavFeedbackMail({ tekst, version, telefon, skrevet, ...(emne ? { emne } : {}) }), saveToSentItems: true }),
     });
   } catch {
     // Feedbacken bliver liggende og prøves igen. I værste fald får Rasmus den to gange.
@@ -85,10 +119,10 @@ export async function sendFeedback({
  * Køen på telefonen. Feedbacken gemmes, før den sendes, og fjernes først, når Microsoft har sagt 202.
  * send(feedback) sender én; sendVentende() giver 'sendt', 'net', 'login' eller 'fejl'.
  */
-export function lavFeedbackKoe({ hukommelse = globalThis.localStorage, send, nu = Date.now }) {
+export function lavFeedbackKoe({ hukommelse = globalThis.localStorage, send, nu = Date.now, noegle = KOE_NOEGLE }) {
   const laes = () => {
     try {
-      const v = JSON.parse(hukommelse?.getItem(KOE_NOEGLE) ?? '[]');
+      const v = JSON.parse(hukommelse?.getItem(noegle) ?? '[]');
       return Array.isArray(v) ? v.filter((f) => f && typeof f.tekst === 'string') : [];
     } catch {
       return [];
@@ -96,8 +130,8 @@ export function lavFeedbackKoe({ hukommelse = globalThis.localStorage, send, nu 
   };
   /** Kaster, hvis lageret er fuldt. tilfoej lader fejlen gå videre, så appen kan sige det. */
   const skriv = (liste) => {
-    if (liste.length) hukommelse?.setItem(KOE_NOEGLE, JSON.stringify(liste));
-    else hukommelse?.removeItem(KOE_NOEGLE);
+    if (liste.length) hukommelse?.setItem(noegle, JSON.stringify(liste));
+    else hukommelse?.removeItem(noegle);
   };
   let igang = null;
 

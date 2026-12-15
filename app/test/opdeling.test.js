@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { lavIndeks, planlaegBidder, lavBid, blobKilde, kanKlippes } from '../js/opdeling/index.js';
+import { lavIndeks, planlaegBidder, lavBid, blobKilde, kanKlippes, beskriv } from '../js/opdeling/index.js';
 
 const MIN = 60 * 1000;
 const lyd = (navn) => new Blob([readFileSync(new URL(`./lyd/${navn}`, import.meta.url))]);
@@ -298,12 +298,65 @@ test('mp4: 3gp4 fra Samsung', async () => { await tjekAlmindelig(await bytes(lyd
 test('mp4: stsc med flere rækker', async () => { await tjekAlmindelig(omChunk(await bytes(lyd('tone-moov-sidst.m4a')))); });
 test('mp4: co64', async () => { await tjekAlmindelig(omChunk(await bytes(lyd('tone-moov-sidst.m4a')), { co64: true })); });
 
-test('mp4: to spor giver null', async () => {
+// Fejl i produktion 15. dec. 2026: en uploadet iPhone-fil på 44 min. kunne ikke klippes og blev sendt hel, og Google
+// afviste den. En fil med et ekstra spor, en anden codec eller noget efter sidste kasse klippes nu alligevel.
+
+/** Filen med moov sidst, hvor moov's børn er byttet ud (moov ligger sidst, så ingen positioner flytter sig). */
+async function medMoov(lavBoern) {
   const b = await bytes(lyd('tone-moov-sidst.m4a'));
   const moov = kasser(b).find((k) => k.type === 'moov');
-  const trak = find(b, moov, ['trak']);
-  const nyMoov = kasse('moov', b.subarray(moov.data, moov.slut), b.subarray(trak.start, trak.slut));
-  const ud = new Uint8Array([...b.subarray(0, moov.start), ...nyMoov]);
+  const boern = kasser(b, moov.data, moov.slut).map((k) => b.slice(k.start, k.slut));
+  return new Uint8Array([...b.subarray(0, moov.start), ...kasse('moov', ...lavBoern(boern, b))]);
+}
+/** Et spor med en anden handler (fx text eller vide) i hdlr. */
+function sporMedHandler(trak, handler) {
+  const kopi = trak.slice();
+  const hdlr = find(kopi, { data: 8, slut: kopi.length }, ['mdia', 'hdlr']);
+  kopi.set(new TextEncoder().encode(handler), hdlr.data + 8);
+  return kopi;
+}
+/** Filen med en anden codec i stsd (fx ec-3 eller enca). */
+async function medCodec(fourcc) {
+  const b = await bytes(lyd('tone-moov-sidst.m4a'));
+  const moov = kasser(b).find((k) => k.type === 'moov');
+  const stsd = find(b, moov, ['trak', 'mdia', 'minf', 'stbl', 'stsd']);
+  b.set(new TextEncoder().encode(fourcc), stsd.data + 12);
+  return b;
+}
+const lydSpor = (b) => kasser(b, kasser(b).find((k) => k.type === 'moov').data, kasser(b).find((k) => k.type === 'moov').slut).filter((k) => k.type === 'trak');
+
+test('mp4: et spor uden lyd (fx tekst eller billede) før lydsporet springes over, og bidderne har kun lydsporet', async () => {
+  for (const handler of ['text', 'vide']) {
+    const ud = await medMoov(([mvhd, trak, ...rest]) => [mvhd, sporMedHandler(trak, handler), trak, ...rest]);
+    const i = await tjekAlmindelig(ud);
+    const bid = await bytes(await lavBid(blobKilde(new Blob([ud])), i, planlaegBidder(i.varighedMs, i.enheder, LILLE)[1]));
+    assert.equal(lydSpor(bid).length, 1, handler);
+  }
+});
+
+test('mp4: to lydspor: det første bruges', async () => {
+  const ud = await medMoov(([mvhd, trak, ...rest]) => [mvhd, trak, trak, ...rest]);
+  const i = await lavIndeks(blobKilde(new Blob([ud])), 'audio/mp4');
+  assert.ok(i, 'kan indekseres');
+  const bid = await bytes(await lavBid(blobKilde(new Blob([ud])), i, planlaegBidder(i.varighedMs, i.enheder, LILLE)[0]));
+  assert.equal(lydSpor(bid).length, 1);
+});
+
+test('mp4: en anden codec end AAC klippes også; krypteret lyd giver stadig null', async () => {
+  for (const fourcc of ['ec-3', 'apac', '.mp3']) assert.ok(await lavIndeks(blobKilde(new Blob([await medCodec(fourcc)])), 'audio/mp4'), fourcc);
+  assert.equal(await lavIndeks(blobKilde(new Blob([await medCodec('enca')])), 'audio/mp4'), null);
+});
+
+test('mp4: bytes efter sidste kasse (fx fyld fra en anden app) stopper ikke klipningen', async () => {
+  const b = await bytes(lyd('tone-faststart.m4a'));
+  const ud = new Uint8Array([...b, 0x00, 0x00, 0x00, 0x03, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48]);
+  const i = await lavIndeks(blobKilde(new Blob([ud])), 'audio/mp4');
+  assert.ok(i, 'kan indekseres');
+  assert.ok(Math.abs(i.varighedMs - 30000) < 300, String(i.varighedMs));
+});
+
+test('mp4: et spor uden lyd alene giver null', async () => {
+  const ud = await medMoov(([mvhd, trak, ...rest]) => [mvhd, sporMedHandler(trak, 'vide'), ...rest]);
   assert.equal(await lavIndeks(blobKilde(new Blob([ud])), 'audio/mp4'), null);
 });
 
@@ -392,4 +445,18 @@ test('mp4f og webm: en bid hentes fra lageret i ét udsnit, ikke ét pr. fragmen
     await lavBid(taeller, i, p);
     assert.equal(udsnit, 1, `${navn}: ${udsnit} udsnit`);
   }
+});
+
+test('beskriv: filens opbygning som koder til advarslen, også når den ikke kan klippes', async () => {
+  const b = await beskriv(blobKilde(lyd('tone-faststart.m4a')), 'audio/mp4');
+  assert.deepEqual({ ...b, kasser: undefined }, { format: 'mp4', indeks: 'ja', kasser: undefined, maerke: 'M4A', spor: 'soun', fragmenteret: false, codec: 'mp4a', kanaler: 1, bits: 16, rate: 8000, tidsskala: 8000 });
+  assert.ok(b.kasser.startsWith('ftyp,'), b.kasser);
+  const f = await beskriv(blobKilde(lyd('optagelse.mp4')), 'audio/mp4');
+  assert.equal(f.fragmenteret, true);
+  const kort = await bytes(lyd('tone-faststart.m4a'));
+  const afkortet = await beskriv(blobKilde(new Blob([kort.subarray(0, 200)])), 'audio/mp4');
+  assert.equal(afkortet.indeks, 'nej');
+  assert.match(afkortet.kasser, /afkortet/);
+  assert.deepEqual(await beskriv(blobKilde(lyd('tone.mp3')), 'audio/ogg'), { format: 'ukendt', indeks: 'nej' });
+  for (const v of Object.values(b)) assert.match(String(v), /^[A-Za-z0-9 .,_()?-]*$/);
 });

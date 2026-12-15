@@ -138,3 +138,41 @@ test('fuldt lager: tilfoej kaster, så appen kan sige det, og et lager, der ikke
   assert.equal(await koe.sendVentende(), 'sendt');
   assert.equal(antal, 1);
 });
+
+// Fejlen 15. dec. 2026: Rasmus vil have en advarsel, når Google ikke kan læse lyd, før kollegerne kontakter ham.
+import { lavAdvarselTekst, ADVARSEL_EMNE } from '../js/feedback.js';
+
+test('advarslen har kun tal og koder: ingen titel, tekst, filnavn eller mailadresser', () => {
+  const tekst = lavAdvarselTekst({
+    udfald: 'reddet', afvist: 1, blokeret: 0, wav: 9, wavOk: 9, afkodningFejlet: 0, bidder: 10, huller: 0, dele: 1, kilde: 'fil',
+    mime: 'audio/mp4', varighedMs: 44 * 60000, bytes: 44378803,
+    fil: { format: 'mp4', indeks: 'nej', kasser: 'ftyp,wide,mdat,moov', maerke: 'M4A', spor: 'soun,text', codec: 'mp4a', rate: 48000, kanaler: 2, ondt: 'HEMMELIG@ollgaard.dk' },
+  });
+  assert.match(tekst, /Referatet kom igennem/);
+  assert.match(tekst, /Længde: 44\.0 min\., størrelse: 44\.4 MB, format: audio\/mp4/);
+  assert.match(tekst, /afvist af Google: 1/);
+  assert.match(tekst, /Sendt som WAV: 9 \(lykkedes: 9\)/);
+  assert.match(tekst, /spor=soun,text; codec=mp4a; rate=48000/);
+  assert.match(tekst, /uploadet lydfil/);
+  assert.ok(!tekst.includes('@'), tekst);
+});
+
+test('advarslen sendes med sit eget emne fra brugerens konto', async () => {
+  let krop;
+  await sendFeedback({ tekst: lavAdvarselTekst({ udfald: 'fejlet' }), emne: ADVARSEL_EMNE, version: 'v1', telefon: 'iPhone', bevis: 'b', online: true,
+    hent: async (url, v) => { krop = JSON.parse(v.body); return { status: 202 }; } });
+  assert.equal(krop.message.subject, ADVARSEL_EMNE);
+  assert.equal(krop.message.toRecipients[0].emailAddress.address, 'rw@ollgaard.dk');
+  assert.match(krop.message.body.content, /Ingen del af lyden kunne læses/);
+});
+
+test('advarsler ligger i deres egen kø, adskilt fra feedback', () => {
+  const lager = new Map();
+  const hukommelse = { getItem: (k) => lager.get(k) ?? null, setItem: (k, v) => lager.set(k, v), removeItem: (k) => lager.delete(k) };
+  const advarsler = lavFeedbackKoe({ hukommelse, noegle: 'advarselKoe', send: async () => {} });
+  const feedback = lavFeedbackKoe({ hukommelse, send: async () => {} });
+  advarsler.tilfoej('a');
+  assert.equal(advarsler.antal(), 1);
+  assert.equal(feedback.antal(), 0);
+  assert.ok(lager.has('advarselKoe'));
+});

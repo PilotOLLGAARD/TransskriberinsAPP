@@ -37,7 +37,7 @@ function falskLager(noter = []) {
   };
 }
 
-function opsaet({ noter = [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', oprettet: 1 }], sendLyd, sendMail, hentBevis, nu, aktivAndetSted, sendReferat, vedAendring, vedUpload, opdeling, bidder, vedBidder, vent = async () => {} } = {}) {
+function opsaet({ noter = [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', oprettet: 1 }], sendLyd, sendMail, hentBevis, nu, aktivAndetSted, sendReferat, vedAendring, vedUpload, opdeling, bidder, vedBidder, vent = async () => {}, omkodning, vedAdvarsel } = {}) {
   const lager = falskLager(noter);
   const t = { lydKald: 0, mailKald: [], lydListe: [], referatKald: [] };
   const forloeb = lavForloeb({
@@ -50,6 +50,8 @@ function opsaet({ noter = [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', op
     vent,
     ...(opdeling ? { opdeling } : {}),
     ...(bidder ? { bidder } : {}),
+    ...(omkodning ? { omkodning } : {}),
+    ...(vedAdvarsel ? { vedAdvarsel } : {}),
     login: {
       hentBevis: hentBevis || (async (o) => `bevis-${o}`),
       brugerMail: () => 'a@ollgaard.dk',
@@ -1594,10 +1596,108 @@ test('kan ingen del læses, fejler noten med kanIkkeBehandles; Prøv igen prøve
   assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
 });
 
-test('en hel optagelse, der ikke kan klippes og ikke kan læses, prøves én gang til og fejler med kanIkkeBehandles', async () => {
-  const s = opsaet({ noter: [KORT], opdeling: falskOpdeling({ kanIkke: [0] }), bidder: BIDDER_STD, sendLyd: async () => { throw kanIkke(); } });
+test('en hel optagelse, der ikke kan klippes, ikke kan læses og ikke kan afkodes, sendes kun én gang og fejler med kanIkkeBehandles', async () => {
+  const s = opsaet({ noter: [KORT], opdeling: falskOpdeling({ kanIkke: [0] }), bidder: BIDDER_STD, sendLyd: async () => { throw kanIkke(); }, omkodning: falskOmkodning({ kanIkke: true }) });
   await s.forloeb.behandl('a');
-  assert.equal(s.t.lydKald, 2);
+  assert.equal(s.t.lydKald, 1);
   assert.equal(s.lager.kort.get('a').fejlType, 'kanIkkeBehandles');
   assert.ok(await s.lager.hentLyd('a'));
+});
+
+// Fejl i produktion 15. dec. 2026: en uploadet iPhone-fil på 44 min. kunne ikke klippes, blev sendt hel og afvist af
+// Google (400, grund lyd) to gange. Nu afkodes lyden på telefonen og sendes som WAV i bidder på 5 min. (samme samplerate
+// og kanaler), før appen opgiver. Den falske afkodning giver lyden "wav:<kilde>:<fra>-<til>" i minutter.
+function falskOmkodning({ kanIkke = false, varighedMs = null, afkodet = [] } = {}) {
+  return {
+    WAV_BID_MS: 5 * MIN,
+    async afkod(blob, mime) {
+      const kilde = await blob.text();
+      afkodet.push(kilde);
+      if (kanIkke === true || (Array.isArray(kanIkke) && kanIkke.includes(kilde))) throw new Error('kan ikke afkodes');
+      // Kildens længde: en bid "d0:a-b" varer b-a minutter, en hel fil varighedMs.
+      const m = /^d\d+:([\d.]+)-([\d.]+)$/.exec(kilde);
+      return { kilde, varighedMs: m ? (Number(m[2]) - Number(m[1])) * MIN : varighedMs, mime };
+    },
+    wavAf(afk, fraMs, tilMs) {
+      return new Blob([`wav:${afk.kilde}:${+(fraMs / MIN).toFixed(2)}-${+(tilMs / MIN).toFixed(2)}`], { type: 'audio/wav' });
+    },
+  };
+}
+const LYDFIL_44 = { id: 'a', status: STATUS.GEMT, kilde: 'fil', mime: 'audio/mp4', oprettet: 7, titel: 'Møde', varighedMs: 44 * MIN, delVarigheder: [44 * MIN], bytes: 44378803 };
+
+test('15. dec.: en lydfil på 44 min., der ikke kan klippes og som Google ikke kan læse, sendes som WAV i 5-min.-bidder og giver et referat', async () => {
+  const advarsler = [];
+  const s = opsaet({
+    noter: [LYDFIL_44], opdeling: falskOpdeling({ kanIkke: [0] }), bidder: BIDDER_STD,
+    omkodning: falskOmkodning({ varighedMs: 44 * MIN }),
+    sendLyd: async (lyd, mime) => { if (mime !== 'audio/wav') throw kanIkke(); return bidTekst(lyd); },
+    vedAdvarsel: (id, info) => advarsler.push(info),
+  });
+  await s.forloeb.behandl('a');
+  const sendt = await sendteTekster(s);
+  assert.equal(sendt.filter((x) => x === 'del0').length, 1, 'hele filen sendes kun én gang');
+  const wav = s.t.lydListe.filter(([, mime]) => mime === 'audio/wav');
+  assert.equal(wav.length, 9, sendt.join(' '));
+  for (const [, , , meta] of wav) assert.ok(meta.kunTekst && meta.varighedMs <= 5.5 * MIN, String(meta.varighedMs));
+  const bidder = s.t.referatKald[0][0].dele[0].bidder;
+  assert.equal(bidder.filter((b) => b.mangler).length, 0);
+  assert.equal(bidder[0].startSek, 0);
+  assert.equal(bidder.at(-1).startSek + bidder.at(-1).varighedSek, 44 * 60);
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+  assert.equal(advarsler.length, 1);
+  assert.equal(advarsler[0].udfald, 'reddet');
+  assert.equal(advarsler[0].afvist, 1);
+  assert.equal(advarsler[0].wav, 9);
+  assert.equal(advarsler[0].wavOk, 9);
+  assert.equal(advarsler[0].kilde, 'fil');
+  assert.ok(!JSON.stringify(advarsler).includes('Møde'), 'ingen titel i advarslen');
+});
+
+test('en hel optagelse under 35 min., Google afviser, og som ikke kan klippes, afkodes i stedet for at blive sendt hel igen', async () => {
+  const s = opsaet({
+    noter: [KORT], opdeling: falskOpdeling({ kanIkke: [0] }), bidder: BIDDER_STD, omkodning: falskOmkodning({ varighedMs: 22 * MIN }),
+    sendLyd: async (lyd, mime) => { if (mime !== 'audio/wav') throw kanIkke(); return bidTekst(lyd); },
+  });
+  await s.forloeb.behandl('a');
+  const sendt = await sendteTekster(s);
+  assert.equal(sendt.filter((x) => !x.startsWith('wav:')).length, 1, sendt.join(' '));
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+});
+
+test('en ødelagt del midt i en optagelse: den mindste bid sendes som WAV; kan den heller ikke læses, står den som hul, og resten giver referatet', async () => {
+  const advarsler = [];
+  const s = opsaet({
+    noter: [LANG], opdeling: falskOpdeling(), bidder: BIDDER_STD, omkodning: falskOmkodning(),
+    sendLyd: async (lyd) => {
+      const t = await lyd.text();
+      // Minut 60-70 er ødelagt: alt, der rører det, afvises, også som WAV.
+      const [a, b] = (/:([\d.]+)-([\d.]+)$/.exec(t) ?? []).slice(1).map(Number);
+      const fra = t.startsWith('wav:d0:') ? Number(/^wav:d0:([\d.]+)/.exec(t)[1]) + a : a;
+      const til = t.startsWith('wav:d0:') ? Number(/^wav:d0:([\d.]+)/.exec(t)[1]) + b : b;
+      if (fra < 63 && til > 62) throw kanIkke();
+      return bidTekst(lyd);
+    },
+    vedAdvarsel: (id, info) => advarsler.push(info),
+  });
+  await s.forloeb.behandl('a');
+  const sendt = await sendteTekster(s);
+  assert.ok(sendt.some((x) => x.startsWith("wav:")), "den mindste bid prøves som WAV");
+  const bidder = s.t.referatKald[0][0].dele[0].bidder;
+  const huller = bidder.filter((b) => b.mangler);
+  assert.ok(huller.length >= 1 && huller.length <= 2, JSON.stringify(huller));
+  for (const h of huller) assert.ok(h.startSek < 63 * 60 && h.startSek + h.varighedSek > 62 * 60, JSON.stringify(h));
+  assert.ok(bidder.filter((b) => !b.mangler).length > 6);
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+  assert.equal(advarsler[0].udfald, 'huller');
+  assert.ok(advarsler[0].huller >= 1);
+});
+
+test('en afkodning, der aldrig blev færdig (appen blev lukket), prøves ikke af sig selv igen', async () => {
+  const afkodet = [];
+  const note = { ...KORT, status: STATUS.SENDER, bidder: { 0: { plan: [{ nr: 0, startMs: 0, slutMs: 22 * MIN, overlapMs: 0, hel: true }], tekster: { 0: { afkoder: true } } } } };
+  const s = opsaet({ noter: [note], opdeling: falskOpdeling({ kanIkke: [0] }), bidder: BIDDER_STD, omkodning: falskOmkodning({ afkodet }), sendLyd: bidTekst });
+  await s.forloeb.behandl('a');
+  assert.deepEqual(afkodet, []);
+  assert.equal(s.t.lydKald, 0);
+  assert.equal(s.lager.kort.get('a').fejlType, 'kanIkkeBehandles');
 });

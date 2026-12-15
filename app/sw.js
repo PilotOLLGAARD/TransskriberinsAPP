@@ -28,6 +28,7 @@ const FILER = [
   'js/mail.js',
   'js/feedback.js',
   'js/notifikation.js',
+  'js/omkodning.js',
   'js/opdeling/index.js',
   'js/opdeling/laeser.js',
   'js/opdeling/mp3.js',

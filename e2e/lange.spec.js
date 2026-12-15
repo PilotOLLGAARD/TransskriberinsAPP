@@ -2,7 +2,7 @@
 // Lange optagelser og flere lydfiler: listen over filer, bidder, fremdrift i dele og advarslen om plads.
 const { test, before, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { startMiljoe, nyTelefon, ryd, saetNaesteFejl } = require('./hjaelpere.js');
+const { startMiljoe, nyTelefon, ryd, saetNaesteFejl, tal } = require('./hjaelpere.js');
 
 let miljoe;
 before(async () => { miljoe = await startMiljoe(); });
@@ -186,5 +186,33 @@ test('en bid, der også er tom med den anden model, står med tidsrum på trin-s
   const tal = await (await fetch(`${miljoe.adresse}/test/tal`)).json();
   const html = tal.sidsteMail.message.body.content;
   assert.match(html, /Dette afsnit kunne ikke transskriberes: \d{2}:\d{2}-\d{2}:\d{2}\. Se bilaget\./);
+  await kontekst.close();
+});
+
+// Fejlen 15. dec. 2026: en uploadet fil, som Google ikke kunne læse, endte uden referat. Nu afkoder telefonen
+// lyden (rigtig afkodning i browseren) og sender den som WAV med samme samplerate, og Rasmus får en advarsel.
+test('en lydfil, Google ikke kan læse, afkodes og sendes som WAV i samme samplerate, giver referat og advarsel', async () => {
+  const { kontekst, side } = await nyTelefon(miljoe);
+  await logInd(side);
+  await saetNaesteFejl(miljoe, 'formatUdenWav');
+  const typer = [];
+  side.on('request', (r) => { if (r.url().endsWith('/transskriber') && r.method() === 'POST') typer.push(r.headers()['content-type']); });
+  const mails = [];
+  side.on('request', (r) => { if (r.url().endsWith('/me/sendMail')) mails.push(JSON.parse(r.postData()).message); });
+  const tone = require('node:fs').readFileSync(require('node:path').join(__dirname, '../app/test/lyd/tone-faststart.m4a'));
+  const [vaelger] = await Promise.all([side.waitForEvent('filechooser'), knap(side, 'Upload lydfil').click()]);
+  await vaelger.setFiles({ name: 'Testtone.m4a', mimeType: 'audio/mp4', buffer: tone });
+  await side.getByLabel('Hvad handler optagelsen om?').waitFor();
+  await sendOgFangReferat(side);
+  assert.equal(typer.filter((t) => !/wav/.test(t)).length, 1, `hele filen sendes kun én gang: ${typer}`);
+  assert.equal(typer.filter((t) => /wav/.test(t)).length, 1, `lyden blev sendt som WAV: ${typer}`);
+  // Testtonen er 8 kHz mono: WAV'en har samme samplerate og kanaler.
+  assert.deepEqual((await tal(miljoe)).modtaget.wav, { rate: 8000, kanaler: 1, bits: 16 });
+  await side.waitForFunction(() => !localStorage.getItem('advarselKoe'), null, { timeout: 15000 });
+  const advarsel = mails.find((m) => /Advarsel/.test(m.subject));
+  assert.ok(advarsel, 'Rasmus fik en advarsel');
+  assert.equal(advarsel.toRecipients[0].emailAddress.address, 'rw@ollgaard.dk');
+  assert.match(advarsel.body.content, /Sendt som WAV: 1 \(lykkedes: 1\)/);
+  assert.ok(!advarsel.body.content.includes('Testtone'), 'intet filnavn eller titel');
   await kontekst.close();
 });

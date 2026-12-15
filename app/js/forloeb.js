@@ -1,6 +1,7 @@
 import { FORTRYD_MS, OPBEVARING_MS, STATUS, efterGenstart } from './tilstand.js';
 import * as standardOpdeling from './opdeling/index.js';
 import { BIDDER } from './konfig.js';
+import * as standardOmkodning from './omkodning.js';
 
 // Optager og sender kan stå tilbage, hvis lageret svigtede. Dobbeltkald forhindres af eneAdgang.
 const KAN_BEHANDLES = new Set([STATUS.GEMT, STATUS.FEJL, STATUS.OPTAGER, STATUS.SENDER]);
@@ -45,7 +46,8 @@ function fejlTypeFor(e, reserve) {
  */
 export function lavForloeb({
   lager, login, sendLyd, sendMail, sendReferat, aktivAndetSted = async () => false, nu = Date.now, vedAendring = () => {}, vedUpload = () => {},
-  vedBidder = () => {}, opdeling = standardOpdeling, bidder = BIDDER, vent = standardVent,
+  vedBidder = () => {}, opdeling = standardOpdeling, bidder = BIDDER, vent = standardVent, omkodning = standardOmkodning,
+  vedAdvarsel = () => {},
 }) {
   const igang = new Set();
   // Afsendelser, der kan stoppes, når brugeren sletter noten.
@@ -202,6 +204,9 @@ export function lavForloeb({
     const tilstand = JSON.parse(JSON.stringify(note.bidder ?? {}));
     // Prøv igen efter "kunne ikke behandles": ingen bid gav tekst sidst. Bidder, Google afviste, prøves igen
     // (det kan have været midlertidigt). Tomme bidder (ingen tale) sendes ikke igen.
+    // En afkodning, der aldrig blev færdig (telefonen lukkede appen, fx for lidt hukommelse), prøves ikke af sig selv
+    // igen: bidden mangler, og det står i referatet. Prøv igen prøver den.
+    for (const t of Object.values(tilstand)) for (const b of [...blade(t)]) if (b.svar?.afkoder) saetSvar(t, b.sti, { mangler: true, tekst: '', ulaeselig: true });
     if (note.status === STATUS.FEJL && PROEV_SMAA.has(note.fejlType)) {
       for (const t of Object.values(tilstand)) for (const b of [...blade(t)]) if (b.svar?.mangler && !b.svar.tom) saetSvar(t, b.sti, undefined);
     }
@@ -245,6 +250,20 @@ export function lavForloeb({
     meld();
 
     let fejl = null;
+    // Til advarslen til Rasmus: hvor mange bidder Google afviste, og hvordan det gik. Kun tal.
+    const tal = { afvist: helFejlede ? 1 : 0, blokeret: 0, wav: 0, wavOk: 0, afkodningFejlet: 0 };
+    // Den afkodede lyd til WAV-bidderne: kun én kilde ad gangen i hukommelsen.
+    const afkodet = new Map();
+    function afkodetLyd(d, kb) {
+      const noegle = `${d}:${kb.hel ? 'hel' : `${kb.fraEnhed}-${kb.tilEnhed}`}`;
+      if (!afkodet.has(noegle)) {
+        afkodet.clear();
+        const { kilde, indeks } = kilder[d];
+        const lyd = (async () => (kb.hel ? kilde.udsnit(0, kilde.stoerrelse) : opdeling.lavBid(kilde, indeks, kb)))();
+        afkodet.set(noegle, lyd.then((b) => omkodning.afkod(b, dele[d].mime)));
+      }
+      return afkodet.get(noegle);
+    }
     // Bytes sendt af de bidder, der er i gang, kun til skærmen.
     const upload = new Map();
     const meldUpload = () => {
@@ -271,16 +290,30 @@ export function lavForloeb({
     async function send({ d, bid, sti }) {
       const del = dele[d];
       const { kilde, indeks } = kilder[d];
-      const lyd = bid.hel ? await kilde.udsnit(0, kilde.stoerrelse) : await opdeling.lavBid(kilde, indeks, bid);
+      // En WAV-bid er et stykke af den afkodede lyd fra den bid, Google ikke kunne læse.
+      let lyd;
+      if (bid.wav) {
+        try {
+          lyd = omkodning.wavAf(await afkodetLyd(d, bid.wav.kilde), bid.wav.fraMs, bid.wav.tilMs);
+        } catch {
+          if (signal.aborted || fejl) return;
+          tal.afkodningFejlet++;
+          saetSvar(tilstand[d], sti, { mangler: true, tekst: '', ulaeselig: true });
+          await gem();
+          meld();
+          return;
+        }
+      } else lyd = bid.hel ? await kilde.udsnit(0, kilde.stoerrelse) : await opdeling.lavBid(kilde, indeks, bid);
       if (signal.aborted || fejl) return;
+      const mime = bid.wav ? 'audio/wav' : del.mime;
       const varighedMs = Number.isFinite(bid.slutMs) ? bid.slutMs - bid.startMs : undefined;
       // Næste trin: 10 min. efter en hel bid, 5 min. efter en bid på 10 min. Derefter kan bidden ikke deles mere.
       const naesteStr = SMAA_TRIN(bidder)[sti.length - 1];
-      const plan = delPlan(indeks, bid, naesteStr);
+      const plan = bid.wav ? [] : delPlan(indeks, bid, naesteStr);
       const sendBid = (reserve = false) => medVent(() => {
         const noegle = {};
         // smaabidder: appen kan dele bidden, så serveren giver en blokering videre i stedet for at bruge Transcribe.
-        return sendLyd(lyd, del.mime, bevis, {
+        return sendLyd(lyd, mime, bevis, {
           kunTekst: true, afsnit: true, smaabidder: plan.length > 0, reserve, varighedMs, oprettet: note.oprettet,
         }, undefined, {
           signal,
@@ -296,8 +329,49 @@ export function lavForloeb({
         meld();
         vaek();
       };
-      // Hele lyden er allerede afvist: den deles straks i stedet for at blive sendt hel igen.
-      if (helFejlede && bid.hel && sti.length === 1 && plan.length) return delOp();
+      /**
+       * Sidste trin: Google kunne ikke læse bidden i den mindste størrelse (eller filen kan ikke klippes). Lyden afkodes
+       * på telefonen og sendes som WAV i bidder på 5 min. (samme samplerate og kanaler, omkodning.js).
+       * Forsøget gemmes først, så en telefon, der lukker appen under afkodningen, ikke prøver igen og igen af sig selv.
+       */
+      const tilWav = async () => {
+        saetSvar(tilstand[d], sti, { afkoder: true });
+        await gem();
+        const kb = { hel: Boolean(bid.hel), fraEnhed: bid.fraEnhed, tilEnhed: bid.tilEnhed, startMs: bid.startMs, slutMs: bid.slutMs };
+        let afk;
+        try {
+          afk = await afkodetLyd(d, kb);
+        } catch {
+          afk = null;
+        }
+        if (signal.aborted || fejl) {
+          saetSvar(tilstand[d], sti, undefined);
+          await gem();
+          return;
+        }
+        if (!afk || !(afk.varighedMs > 0)) {
+          tal.afkodningFejlet++;
+          saetSvar(tilstand[d], sti, { mangler: true, tekst: '', ulaeselig: true });
+          await gem();
+          meld();
+          return;
+        }
+        const str = bidder.wavBidMs ?? omkodning.WAV_BID_MS;
+        const enheder = Array.from({ length: Math.ceil(afk.varighedMs / 1000) }, (_, i) => ({ tidMs: i * 1000 }));
+        const wavPlan = opdeling.planlaegBidder(afk.varighedMs, enheder, { bidMs: str, overlapMs: bidder.overlapMs, delFraMs: str })
+          .map((s, k) => ({
+            nr: k, startMs: bid.startMs + s.startMs, slutMs: bid.startMs + Math.min(s.slutMs, afk.varighedMs),
+            overlapMs: k === 0 ? bid.overlapMs : s.overlapMs, wav: { kilde: kb, fraMs: s.startMs, tilMs: Math.min(s.slutMs, afk.varighedMs) },
+          }));
+        tal.wav += wavPlan.length;
+        saetSvar(tilstand[d], sti, { smaa: { plan: wavPlan, tekster: {} } });
+        for (const s of wavPlan) ventende.push({ d, bid: s, sti: [...sti, s.nr] });
+        await gem();
+        meld();
+        vaek();
+      };
+      // Hele lyden er allerede afvist: den deles straks i stedet for at blive sendt hel igen. Kan den ikke deles, afkodes den.
+      if (helFejlede && bid.hel && sti.length === 1) return plan.length ? delOp() : tilWav();
       /** Den anden model. Fejler den (blokeret, net, dagsgrænse), gives null: den har ingen bedre tekst. */
       const reserve = async () => {
         try {
@@ -329,11 +403,16 @@ export function lavForloeb({
         resultat = erTomtSvar(svar) ? { mangler: true, tom: true, tekst: '' } : somResultat(svar);
       } catch (e) {
         if (!PROEV_SMAA.has(e?.type)) throw e;
+        if (e.type === 'kanIkkeBehandles') tal.afvist++;
+        else tal.blokeret++;
         // Googles filter, eller Google kunne ikke bruge lyden: bidden prøves i mindre bidder, som klipningen pakker
-        // på ny af hele lydrammer. Den mindste bid (eller en, der ikke kan deles) mangler, og det står i referatet.
+        // på ny af hele lydrammer. Kan Google stadig ikke læse den mindste bid, afkodes den og sendes som WAV.
+        // Først derefter (eller ved filteret) mangler den, og det står i referatet.
         if (plan.length) return delOp();
+        if (e.type === 'kanIkkeBehandles' && !bid.wav) return tilWav();
         resultat = { mangler: true, tekst: '', ...(e.type === 'kanIkkeBehandles' ? { ulaeselig: true } : {}) };
       }
+      if (bid.wav && !resultat.mangler) tal.wavOk++;
       saetSvar(tilstand[d], sti, resultat);
       await gem();
       meld();
@@ -368,6 +447,24 @@ export function lavForloeb({
     if (signal.aborted) throw Object.assign(new Error('net'), { type: 'net' });
     if (fejl) throw fejl;
 
+    /** Advarsel til Rasmus, når Google afviste lyd. Kun tal og koder: ingen titel, tekst eller mailadresser. */
+    const advar = async (udfald) => {
+      if (!tal.afvist && !tal.blokeret && !tal.afkodningFejlet) return;
+      try {
+        const alleBlade = Object.values(tilstand).flatMap((t) => [...blade(t)]);
+        let fil = null;
+        try {
+          fil = (await opdeling.beskriv?.(kildePr.get(0), dele[0]?.mime)) ?? null;
+        } catch { /* kun til advarslen */ }
+        vedAdvarsel(id, {
+          udfald, ...tal,
+          bidder: alleBlade.length, huller: alleBlade.filter((b) => b.svar?.mangler && !b.svar.tom).length,
+          dele: dele.length, kilde: note.kilde ?? 'optagelse', mime: dele[0]?.mime ?? note.mime,
+          varighedMs: note.varighedMs, bytes: [...kildePr.values()].reduce((s, k) => s + (k?.stoerrelse ?? 0), 0), fil,
+        });
+      } catch { /* advarslen må aldrig stoppe referatet */ }
+    };
+
     await fremdrift(id, 'laver');
     const tilServer = dele.map((del, d) => {
       const t = tilstand[d];
@@ -390,8 +487,10 @@ export function lavForloeb({
     if (alle.every((b) => b.mangler)) {
       // Kunne Google ikke bruge lyden, siges det; ellers var det filteret.
       const ulaeselig = Object.values(tilstand).some((t) => [...blade(t)].some((b) => b.svar?.ulaeselig));
+      await advar('fejlet');
       throw Object.assign(new Error(ulaeselig ? 'kanIkkeBehandles' : 'blokeret'), { type: ulaeselig ? 'kanIkkeBehandles' : 'blokeret' });
     }
+    await advar(alle.some((b) => b.mangler && !b.tom) ? 'huller' : 'reddet');
     for (const d of tilServer) for (const b of d.bidder) delete b.tom;
     return sendReferat(
       { dele: tilServer, titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet },

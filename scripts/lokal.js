@@ -70,6 +70,10 @@ function startLokal({ port = 4280 } = {}) {
       for await (const d of strom) dele.push(d);
       const krop = Buffer.concat(dele);
       tilstand.modtaget = { bytes: krop.length, mime, sha256: createHash('sha256').update(krop).digest('hex') };
+      // WAV (appens sidste trin): hovedets samplerate, kanaler og bitdybde, så testene kan se, at intet er nedsamplet.
+      if (krop.subarray(0, 4).toString() === 'RIFF' && krop.length >= 44) {
+        tilstand.modtaget.wav = { rate: krop.readUInt32LE(24), kanaler: krop.readUInt16LE(22), bits: krop.readUInt16LE(34) };
+      }
       // tomBid: den første bid, der kommer, er tom, også når samme lyd sendes igen.
       if (tilstand.naesteFejl === 'tomBid') {
         tilstand.naesteFejl = null;
@@ -78,6 +82,8 @@ function startLokal({ port = 4280 } = {}) {
       if (tilstand.tomSha && tilstand.tomSha === tilstand.modtaget.sha256) return { tekst: '' };
       // formatAltid: Google kan aldrig bruge lyden, heller ikke i småbidder, til fejlen sættes til noget andet.
       if (tilstand.naesteFejl === 'formatAltid') throw new GeminiFejl('format', 'testfejl');
+      // formatUdenWav: Google kan kun læse WAV (som fejlen 15. dec. 2026), så appens sidste trin, WAV, må til.
+      if (tilstand.naesteFejl === 'formatUdenWav' && !/wav/.test(String(mime))) throw new GeminiFejl('format', 'testfejl');
       // Kun transskriptionens egne fejl bruges her. Fejl i referat og mail venter på deres tur.
       const fejl = ['tjeneste', 'format', 'tom', 'langsom'].includes(tilstand.naesteFejl) ? tilstand.naesteFejl : null;
       if (fejl) tilstand.naesteFejl = null;

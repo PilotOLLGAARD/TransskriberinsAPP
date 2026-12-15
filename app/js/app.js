@@ -2,7 +2,7 @@
 
 import { BESKEDER, besked, lidtPlads } from './beskeder.js';
 import { APP_VERSION, ENTRA, LOKAL } from './konfig.js';
-import { MAKS_TEGN, lavFeedbackKoe, renFeedback, sendFeedback, telefonType } from './feedback.js';
+import { ADVARSEL_EMNE, MAKS_TEGN, lavAdvarselTekst, lavFeedbackKoe, renFeedback, sendFeedback, telefonType } from './feedback.js';
 import { lavForloeb } from './forloeb.js';
 import * as lager from './lager.js';
 import { LoginKraevet, lavLogin, lavLokalLogin } from './login.js';
@@ -35,6 +35,8 @@ const forloeb = lavForloeb({
   vedUpload: (id, sendt, ialt) => visUpload(id, sendt, ialt),
   // En lang optagelse sendes i bidder. Skærmen viser, hvor mange der er færdige.
   vedBidder: (id, fremdrift) => visBidder(id, fremdrift),
+  // Google kunne ikke læse lyd: Rasmus får en mail med tal og koder, før kollegerne kontakter ham.
+  vedAdvarsel: (id, info) => advarRasmus(info),
 });
 // Lydkurven lytter med på den strøm, optagelsen bestiller. Derfor huskes den seneste strøm her.
 const browser = browserMedier();
@@ -646,9 +648,32 @@ const FEEDBACK_SVAR = {
   fejl: { tekst: 'Din feedback er gemt, men kunne ikke sendes lige nu. Den sendes af sig selv senere.', type: 'ok' },
 };
 
-/** Sender gemt feedback i baggrunden, fx når nettet kommer igen. Viser intet. */
+// Advarsler til Rasmus (Google kunne ikke læse lyd). Samme vej som feedback, men i sin egen kø og kun med tal og koder.
+const advarselKoe = lavFeedbackKoe({
+  noegle: 'advarselKoe',
+  async send(f) {
+    let bevis;
+    try {
+      bevis = await login.hentBevis('mail');
+    } catch (e) {
+      throw Object.assign(new Error(), { type: e instanceof LoginKraevet ? 'login' : 'net' });
+    }
+    await sendFeedback({ tekst: f.tekst, skrevet: f.skrevet, emne: ADVARSEL_EMNE, version: APP_VERSION, telefon: telefonType(), bevis });
+  },
+});
+
+/** Lægger advarslen i køen og sender den i baggrunden. Kaster aldrig og viser intet. */
+function advarRasmus(info) {
+  try {
+    advarselKoe.tilfoej(lavAdvarselTekst(info));
+  } catch { /* fuldt lager: advarslen er kun til Rasmus */ }
+  advarselKoe.sendVentende().catch(() => {});
+}
+
+/** Sender gemt feedback og advarsler i baggrunden, fx når nettet kommer igen. Viser intet. */
 function sendGemtFeedback() {
   if (feedbackKoe.antal()) feedbackKoe.sendVentende().catch(() => {});
+  if (advarselKoe.antal()) advarselKoe.sendVentende().catch(() => {});
 }
 
 function feedbackKnap() {

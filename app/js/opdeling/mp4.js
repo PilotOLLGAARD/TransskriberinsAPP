@@ -3,7 +3,8 @@
 //    uændret og de fragmenter, der hører til, med tfdt trukket ned, så bidden starter ved 0.
 //  - Almindelig (Memoer, Samsung): én moov med prøvetabeller og lyden i mdat. En bid får en ny moov med kun
 //    sine prøver; lyden er udsnit af originalen.
-// Kun ét lydspor. Alt andet giver null, og filen sendes hel.
+// Almindelig MP4: det første lydspor bruges, og andre spor (tekst, billede, et ekstra lydspor) springes over.
+// Fragmenteret: kun ét spor. Alt andet, og krypteret lyd, giver null, og filen sendes hel.
 
 import { lavLaeser } from './laeser.js';
 
@@ -60,12 +61,22 @@ async function topKasser(kilde, hent) {
       str = u64(h, 8);
       hoved = 16;
     } else if (str === 0) str = kilde.stoerrelse - p;
-    if (str < hoved) throw new Error('kasse');
+    if (str < hoved) {
+      // Bytes efter sidste kasse, som ikke er en kasse (fx fyld fra en anden app): resten af filen bruges.
+      if (ud.length) break;
+      throw new Error('kasse');
+    }
     // En optagelse, der blev afbrudt midt i en kasse, har en kort sidste kasse.
     ud.push({ type: tekst(h, 4), start: p, data: p + hoved, slut: Math.min(p + str, kilde.stoerrelse), hel: p + str <= kilde.stoerrelse });
     p += str;
   }
   return ud;
+}
+
+/** Sporets slags fra hdlr, fx soun (lyd), vide (billede) eller text. */
+function handler(moov, trak) {
+  const hdlr = find(moov, trak, ['mdia', 'hdlr']);
+  return hdlr ? tekst(moov, hdlr.data + 8) : '';
 }
 
 function tidsskala(moov, mdhd) {
@@ -83,14 +94,14 @@ export async function lavIndeks(kilde) {
   // moov's egne børn: bufferen starter med moov's hoved.
   const rod = { data: moovKasse.data - moovKasse.start, slut: moov.length };
   const spor = alle(moov, rod, 'trak');
-  if (spor.length !== 1) return null;
-  const mdhd = find(moov, spor[0], ['mdia', 'mdhd']);
+  const lyd = spor.filter((t) => handler(moov, t) === 'soun');
+  if (!lyd.length) return null;
+  const mdhd = find(moov, lyd[0], ['mdia', 'mdhd']);
   if (!mdhd) return null;
   const skala = tidsskala(moov, mdhd);
   if (!skala) return null;
-  return find(moov, rod, ['mvex'])
-    ? fragmenteret(hent, top, moov, rod, skala)
-    : almindelig(kilde, top, moov, rod, spor[0], skala);
+  if (find(moov, rod, ['mvex'])) return spor.length === 1 ? fragmenteret(hent, top, moov, rod, skala) : null;
+  return almindelig(kilde, top, moov, rod, lyd[0], skala);
 }
 
 // Fragmenteret MP4
@@ -203,6 +214,8 @@ function tabel(type, tal) {
   return byg(type, b);
 }
 
+const KRYPTERET = new Set(['enca', 'encv', 'drms', 'drmi']);
+
 async function almindelig(kilde, top, moov, rod, trak, skala) {
   if (top.some((k) => k.type === 'moof')) return null;
   const stbl = find(moov, trak, ['mdia', 'minf', 'stbl']);
@@ -212,9 +225,9 @@ async function almindelig(kilde, top, moov, rod, trak, skala) {
   const co = k('stco') || k('co64');
   const stsd = k('stsd');
   if (!stts || !stsz || !stsc || !co || !stsd) return null;
-  // Krypteret lyd kan ikke klippes og sendes.
+  // Krypteret lyd kan ikke klippes og sendes. Andre codecs klippes (lydrammerne kopieres byte for byte).
   const indgang = String.fromCharCode(...moov.subarray(stsd.data + 12, stsd.data + 16));
-  if (indgang !== 'mp4a' && indgang !== 'samr' && indgang !== 'sawb' && indgang !== 'alac') return null;
+  if (KRYPTERET.has(indgang)) return null;
 
   const antal = u32(moov, stsz.data + 8);
   const fast = u32(moov, stsz.data + 4);
@@ -302,6 +315,8 @@ async function bidAlmindelig(kilde, indeks, { fraEnhed, tilEnhed }) {
   const nyMoov = (offsets) => byg('moov', ...kasser(moov, rod.data, rod.slut).map((kk) => {
     if (kk.type === 'mvhd') return medVarighed(moov, kk, [16, 24], filmVarighed);
     if (kk.type !== 'trak') return kopi(kk);
+    // Kun lydsporet kommer med i bidden.
+    if (kk.start !== trak.start) return new Uint8Array(0);
     return byg('trak', ...kasser(moov, trak.data, trak.slut).filter((t) => t.type !== 'edts').map((t) => {
       if (t.type === 'tkhd') return medVarighed(moov, t, [20, 28], filmVarighed);
       if (t.type !== 'mdia') return kopi(t);
@@ -326,6 +341,39 @@ async function bidAlmindelig(kilde, indeks, { fraEnhed, tilEnhed }) {
 export async function lavBid(kilde, indeks, bid) {
   if (indeks.format === 'mp4f') return bidFragmenteret(kilde, indeks, bid);
   return bidAlmindelig(kilde, indeks, bid);
+}
+
+const kode = (s) => String(s).replace(/[^A-Za-z0-9 ._-]/g, '?').trim();
+
+/**
+ * Filens opbygning som koder, til advarslen, når Google ikke kunne læse lyden: kasserne øverst, mærke, spor, codec,
+ * samplerate, kanaler og bitdybde. Aldrig indhold.
+ */
+export async function beskriv(kilde) {
+  const hent = lavLaeser(kilde);
+  const top = await topKasser(kilde, hent);
+  const ud = { kasser: top.slice(0, 12).map((k) => kode(k.type) + (k.hel ? '' : '(afkortet)')).join(',') };
+  const ftyp = top[0]?.type === 'ftyp' ? await laesKopi(hent, top[0].data, 4) : null;
+  if (ftyp) ud.maerke = kode(tekst(ftyp, 0));
+  const moovKasse = top.find((k) => k.type === 'moov' && k.hel);
+  if (!moovKasse) return ud;
+  const moov = await laesKopi(hent, moovKasse.start, moovKasse.slut - moovKasse.start);
+  const rod = { data: moovKasse.data - moovKasse.start, slut: moov.length };
+  const spor = alle(moov, rod, 'trak');
+  ud.spor = spor.map((t) => kode(handler(moov, t) || '?')).join(',');
+  ud.fragmenteret = Boolean(find(moov, rod, ['mvex']));
+  const lyd = spor.find((t) => handler(moov, t) === 'soun');
+  const stsd = lyd && find(moov, lyd, ['mdia', 'minf', 'stbl', 'stsd']);
+  if (stsd) {
+    const i = stsd.data + 8;
+    ud.codec = kode(tekst(moov, i + 4));
+    ud.kanaler = (moov[i + 24] << 8) | moov[i + 25];
+    ud.bits = (moov[i + 26] << 8) | moov[i + 27];
+    ud.rate = u32(moov, i + 32) >>> 16;
+  }
+  const mdhd = lyd && find(moov, lyd, ['mdia', 'mdhd']);
+  if (mdhd) ud.tidsskala = tidsskala(moov, mdhd);
+  return ud;
 }
 
 export { kasser, find, alle, u32, u64, tekst };
