@@ -1,4 +1,4 @@
-import { API_URL, REFERAT_URL, JOB_URL } from './konfig.js';
+import { API_URL, REFERAT_URL, JOB_URL, JOB } from './konfig.js';
 import { TYPER } from './typer.js';
 
 // Lidt over serverens egen grænse på 900 s, så serverens svar når frem først.
@@ -12,14 +12,11 @@ const STILLE_MS = 90 * 1000;
 
 // Et job (fejlen 17. dec. 2026): mister telefonen forbindelsen, efter lyden er sendt (fx fordi skærmen låser, og iOS
 // lukker forbindelsen), gør serveren arbejdet færdigt, og appen henter svaret med korte kald til GET /job/<id>.
-// Serveren venter selv op til 20 s på svaret i hvert kald. Imellem netfejl ventes JOB_PAUSE_MS.
-const JOB_PAUSE_MS = 3000;
+// Serveren venter selv op til 20 s på svaret i hvert kald. Imellem netfejl ventes JOB.pauseMs.
 const JOB_KALD_MS = 40 * 1000;
 const JOB_MAKS_MS = TIDSGRAENSE_MS;
 // Så mange gange må serveren sige, at jobbet ikke findes (en anden server, genstart), før noten sendes forfra.
 const JOB_MAKS_UKENDT = 3;
-// Så mange netfejl i træk (ca. 30 s), før appen giver op og selv prøver igen senere (forloeb.js).
-const JOB_MAKS_NETFEJL = 10;
 
 export const FEJLTYPER = { 401: 'login', 403: 'adgang', 411: 'kanIkkeBehandles', 413: 'kanIkkeBehandles', 415: 'kanIkkeBehandles', 422: 'kanIkkeBehandles' };
 
@@ -92,8 +89,9 @@ function vedGenoptag(synlighed, kald) {
  * er fejlen forbindelse med ukendtJob: true, så noten kan sendes forfra.
  */
 export async function hentJob(job, bevis, {
-  signal, hent = (...a) => fetch(...a), pauseMs = JOB_PAUSE_MS, maksMs = JOB_MAKS_MS, maksUkendt = JOB_MAKS_UKENDT,
-  maksNetfejl = JOB_MAKS_NETFEJL,
+  signal, hent = (...a) => fetch(...a), pauseMs = JOB.pauseMs, maksMs = JOB_MAKS_MS, maksUkendt = JOB_MAKS_UKENDT,
+  // Så mange netfejl i træk (ca. 30 s), før appen giver op og selv prøver igen senere (forloeb.js).
+  maksNetfejl = JOB.maksNetfejl,
 } = {}) {
   const slut = Date.now() + maksMs;
   let ukendt = 0;
@@ -110,6 +108,8 @@ export async function hentJob(job, bevis, {
       });
     } catch {
       if (signal?.aborted) throw new SendFejl('net');
+      // Uden net giver det ingen mening at spørge igen: "Ingen forbindelse" med det samme.
+      if (globalThis.navigator?.onLine === false) throw new SendFejl('net');
       if (++netfejl >= maksNetfejl) throw new SendFejl(forbindelsesFejl());
       await sov(pauseMs, signal);
       continue;
@@ -122,7 +122,7 @@ export async function hentJob(job, bevis, {
     }
     if (svar.status === 404) {
       if (++ukendt >= maksUkendt) throw Object.assign(new SendFejl(forbindelsesFejl()), { ukendtJob: true });
-      await sov(pauseMs, signal);
+      await sov(Math.min(pauseMs, 1000), signal);
       continue;
     }
     return laesSvar(svar);

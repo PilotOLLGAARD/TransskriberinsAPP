@@ -16,6 +16,10 @@ export const BIDDER = {
   ...(globalThis.__BIDDER__ ?? {}),
 };
 
+// Svaret på et job hentes med korte kald: pause efter en netfejl og antal netfejl i træk, før appen giver op.
+// Browsertestene kan sætte mindre værdier.
+export const JOB = { pauseMs: 3000, maksNetfejl: 10, ...(globalThis.__JOB__ ?? {}) };
+
 // Sættes til commit-nummeret, når appen udgives (.github/workflows/app.yml). Står i feedback-mailen.
 export const APP_VERSION = 'udvikling';
 

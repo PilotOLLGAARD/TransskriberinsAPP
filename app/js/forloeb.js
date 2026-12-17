@@ -23,6 +23,8 @@ const VENTES_UD = new Set(['net', 'forbindelse', 'tjeneste']);
 // Forbindelsen svigtede, men serveren kan have gjort arbejdet færdigt: samme job hentes eller sendes igen.
 // Ved alle andre fejl bruges et nyt job, så et gemt fejlsvar aldrig gives igen.
 const FORBINDELSE = new Set(['net', 'forbindelse']);
+// En hel note prøves kun selv igen, når forbindelsen blev afbrudt. Uden net får brugeren det at vide med det samme.
+const HEL_VENTES_UD = new Set(['forbindelse']);
 // Uden hentJob (tests) kendes intet job, og lyden sendes.
 const ukendtJob = async () => { throw Object.assign(new Error('forbindelse'), { type: 'forbindelse', ukendtJob: true }); };
 // Flash skriver et tidspunkt mindst hvert 30. s. Et spring på over 2 min. betyder, at tale kan være sprunget over
@@ -610,7 +612,7 @@ export function lavForloeb({
               return await sendHel(false, job);
             } catch (e) {
               const plan = bidder.ventMs ?? VENT_MS;
-              if (!VENTES_UD.has(e?.type) || i >= plan.length || signal.aborted) throw e;
+              if (!HEL_VENTES_UD.has(e?.type) || i >= plan.length || signal.aborted) throw e;
               await vent(plan[i], signal);
               if (signal.aborted) throw e;
             }

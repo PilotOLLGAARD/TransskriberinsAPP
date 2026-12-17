@@ -90,6 +90,12 @@ function startLokal({ port = 4280 } = {}) {
       if (fejl === 'tjeneste' || fejl === 'format') throw new GeminiFejl(fejl, 'testfejl');
       if (fejl === 'tom') return { tekst: '' };
       if (fejl === 'langsom') await new Promise((ok) => setTimeout(ok, 5000));
+      // Telefonen lukker forbindelsen, mens serveren arbejder: Google er længe nok om det til, at lukningen når frem.
+      if (tilstand.sovMs) {
+        const ms = tilstand.sovMs;
+        tilstand.sovMs = 0;
+        await new Promise((ok) => setTimeout(ok, ms));
+      }
       // Som Flash: hvert afsnit starter med tidspunktet. Serveren fjerner dem fra teksten og bruger dem kun i bilaget.
       return { tekst: `[00:00] Testtekst fra lokal server.\n[00:07] Modtog ${bytes} bytes.` };
     },
@@ -196,10 +202,22 @@ function startLokal({ port = 4280 } = {}) {
     });
   }
 
+  // Som fejlen 17. dec. 2026 (låst skærm): forbindelsen lukkes, når hele lyden er modtaget, mens serveren arbejder.
+  // lukEfterUpload gælder én gang. lukAlt gælder, til en anden fejl sættes, og lukker også GET /job.
+  function lukEfterUpload(req, res) {
+    if (tilstand.naesteFejl === 'lukEfterUpload') tilstand.naesteFejl = null;
+    tilstand.sovMs = 1000;
+    req.on('end', () => setTimeout(() => req.socket.destroy(), 100));
+    return handler(req, res);
+  }
+
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     if (url.pathname === '/transskriber' && req.method === 'POST' && tilstand.naesteFejl === 'afbrydUpload') return afbrydUpload(req);
-    if (url.pathname === '/transskriber' || url.pathname === '/referat') return handler(req, res);
+    const luk = ['lukEfterUpload', 'lukAlt'].includes(tilstand.naesteFejl);
+    if (url.pathname === '/transskriber' && req.method === 'POST' && luk) return lukEfterUpload(req, res);
+    if (url.pathname.startsWith('/job/') && tilstand.naesteFejl === 'lukAlt') return req.socket.destroy();
+    if (url.pathname === '/transskriber' || url.pathname === '/referat' || url.pathname.startsWith('/job/')) return handler(req, res);
     if (url.pathname.startsWith('/test/')) return testRute(url, req, res);
     return statisk(url, res);
   });

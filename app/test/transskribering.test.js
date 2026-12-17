@@ -476,8 +476,11 @@ test('hentJob: netfejl undervejs prøves igen, og uden net til sidst siges "Inge
   const job = jobSvar(new TypeError('x'), new TypeError('x'), { status: 200, krop: { tekst: 'Hej' } });
   assert.equal((await hentJob(ID, 'b', { hent: job.hent, pauseMs: 1 })).tekst, 'Hej');
   const altid = jobSvar(new TypeError('x'));
-  await medOnLine(false, () => assert.rejects(hentJob(ID, 'b', { hent: altid.hent, pauseMs: 1 }), (e) => e.type === 'net'));
-  assert.equal(altid.kald.length, 10, 'giver op efter 10 netfejl i træk (ca. 30 s), så Prøv igen uden net ikke hænger');
+  await medOnLine(true, () => assert.rejects(hentJob(ID, 'b', { hent: altid.hent, pauseMs: 1 }), (e) => e.type === 'forbindelse'));
+  assert.equal(altid.kald.length, 10, 'giver op efter 10 netfejl i træk (ca. 30 s)');
+  const uden = jobSvar(new TypeError('x'));
+  await medOnLine(false, () => assert.rejects(hentJob(ID, 'b', { hent: uden.hent, pauseMs: 1 }), (e) => e.type === 'net'));
+  assert.equal(uden.kald.length, 1, 'uden net: "Ingen forbindelse" med det samme');
   const tid = jobSvar(new TypeError('x'));
   await medOnLine(true, () => assert.rejects(hentJob(ID, 'b', { hent: tid.hent, pauseMs: 1, maksMs: 30, maksNetfejl: 1e9 }), (e) => e.type === 'forbindelse'));
 });

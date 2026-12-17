@@ -366,8 +366,7 @@ test('tomt navn gemmes som navngivet uden titel', async () => {
 
 test('navnet overlever netværksfejl og genforsøg', async () => {
   let forsoeg = 0;
-  // Tre netfejl: den første og de to automatiske genforsøg.
-  const s = opsaet({ sendLyd: async () => { forsoeg++; if (forsoeg <= 3) throw Object.assign(new Error(), { type: 'net' }); return { ...REFERAT_SVAR, titel: 'Møde om tag' }; } });
+  const s = opsaet({ sendLyd: async () => { forsoeg++; if (forsoeg === 1) throw Object.assign(new Error(), { type: 'net' }); return { ...REFERAT_SVAR, titel: 'Møde om tag' }; } });
   await s.forloeb.navngivOgSend('a', 'Møde om tag');
   assert.equal(s.lager.kort.get('a').status, STATUS.FEJL);
   await s.forloeb.behandlOgSend('a');
@@ -1898,3 +1897,12 @@ for (const [type, samme] of [['forbindelse', true], ['tjeneste', false]]) {
     assert.equal(new Set(s.t.lydListe.map((x) => x[3].job)).size, s.t.lydListe.length - (samme ? 1 : 0));
   });
 }
+
+test('hel note uden net: "Ingen forbindelse" med det samme, uden automatisk ventetid', async () => {
+  const vent = [];
+  const s = opsaet({ vent: async (ms) => { vent.push(ms); }, sendLyd: fejl('net') });
+  await s.forloeb.behandl('a');
+  assert.equal(s.lager.kort.get('a').fejlType, 'net');
+  assert.deepEqual(vent, []);
+  assert.equal(s.t.lydKald, 1);
+});

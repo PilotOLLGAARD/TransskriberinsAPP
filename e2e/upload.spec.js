@@ -368,14 +368,16 @@ test('Sender lyden viser procent, MB og en fremdriftslinje', async () => {
 // Windows, så 512 KB kan ende begge steder. Begge størrelser prøves derfor, på alle styresystemer.
 for (const kb of [100, 2048]) test(`net væk midt i upload af en fil på ${kb} KB: lyden bevares, og Prøv igen under Afventer sender én mail`, async () => {
   const { kontekst, side } = await nyTelefon(miljoe);
+  // Appen prøver selv igen, når forbindelsen afbrydes (20 og 60 s). Her kortere.
+  await side.addInitScript(() => { globalThis.__BIDDER__ = { ventMs: [10, 10] }; globalThis.__JOB__ = { pauseMs: 50 }; });
   await logInd(side);
   const fil = await upload(side, { buffer: m4a(kb * KB) });
   await side.getByLabel(FELT).waitFor();
   const foer = await tal(miljoe);
   await saetNaesteFejl(miljoe, 'afbrydUpload');
   await knap(side, 'Send').click();
-  // Samme besked, uanset om browseren nåede at melde lyden sendt.
-  await vis(side, 'Ingen forbindelse. Optagelsen er gemt.');
+  // Samme besked, uanset om browseren nåede at melde lyden sendt. Telefonen har net: ikke "Ingen forbindelse".
+  await vis(side, 'Forbindelsen blev afbrudt, før referatet var færdigt. Optagelsen er gemt.', 30000);
   await knap(side, 'Prøv igen').waitFor();
   assert.equal(await side.locator('.trin-punkt.fejl').count(), 1);
   const [n] = await noter(side);

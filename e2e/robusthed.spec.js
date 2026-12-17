@@ -114,6 +114,8 @@ test('dårligt 4G: en længere optagelse sendes med trin undervejs, og appen giv
 // ved referatet i stedet for ved lyden. Linux har større buffere end Windows. Begge størrelser prøves derfor.
 for (const kb of [100, 2048]) test(`net væk midt i upload af ${kb} KB: lyden bevares, Fejlet med dansk besked, og Prøv igen sender én mail`, async () => {
   const { kontekst, side } = await nyTelefon(miljoe);
+  // Appen prøver selv igen, når forbindelsen afbrydes (20 og 60 s). Her kortere.
+  await side.addInitScript(() => { globalThis.__BIDDER__ = { ventMs: [10, 10] }; globalThis.__JOB__ = { pauseMs: 50 }; });
   await logInd(side);
   const bytes = kb * KB;
   const id = await lagOptagelse(side, { bytes });
@@ -121,8 +123,9 @@ for (const kb of [100, 2048]) test(`net væk midt i upload af ${kb} KB: lyden be
   // Forbindelsen tabes, når serveren har fået de første 64 KB.
   await saetNaesteFejl(miljoe, 'afbrydUpload');
   await sendLagt(side, 'Net væk');
-  // Samme besked, uanset om browseren nåede at melde lyden sendt.
-  await vis(side, 'Ingen forbindelse. Optagelsen er gemt.', 30000);
+  // Samme besked, uanset om browseren nåede at melde lyden sendt. Telefonen har net, så det er ikke "Ingen forbindelse".
+  await vis(side, 'Forbindelsen blev afbrudt, før referatet var færdigt. Optagelsen er gemt.', 30000);
+  assert.equal(await side.getByText('Ingen forbindelse').count(), 0);
   await knap(side, 'Prøv igen').waitFor();
   assert.equal(await lydBytes(side, id), bytes);
   assert.equal((await note(side, id)).status, 'fejl');
@@ -161,7 +164,8 @@ test('afbrudt efter første del af en fortsat optagelse: kun den manglende del s
     return del === fejlDel ? route.abort('internetdisconnected') : route.continue();
   });
   await sendLagt(side, 'To dele');
-  await vis(side, 'Ingen forbindelse. Optagelsen er gemt.');
+  // Telefonen har net: forbindelsen blev afbrudt, det er ikke "Ingen forbindelse".
+  await vis(side, 'Forbindelsen blev afbrudt, før referatet var færdigt. Optagelsen er gemt.');
   const n = await note(side, id);
   assert.equal(n.status, 'fejl');
   // Delene sendes samtidig: præcis den ene, der nåede frem, har sin tekst gemt.
@@ -178,24 +182,24 @@ test('afbrudt efter første del af en fortsat optagelse: kun den manglende del s
   await kontekst.close();
 });
 
-test('net væk mens referatet laves: Prøv igen virker, og der sendes én mail', async () => {
+test('svaret når aldrig frem, mens referatet laves: appen henter det færdige referat, uden ny transskription, og sender én mail', async () => {
   const { kontekst, side } = await nyTelefon(miljoe);
+  await side.addInitScript(() => { globalThis.__BIDDER__ = { ventMs: [10, 10] }; });
   await logInd(side);
   const id = await lagOptagelse(side, { bytes: 128 * KB });
   const foer = await tal(miljoe);
-  // Serveren laver referatet, men svaret når aldrig frem.
+  // Serveren laver referatet, men svaret når aldrig frem (som fejlen 17. dec. 2026).
   await side.route('**/transskriber', async (route) => {
     await route.fetch().catch(() => {});
     await route.abort('internetdisconnected');
   });
   await sendLagt(side, 'Referat uden net');
-  await vis(side, 'Ingen forbindelse. Optagelsen er gemt.');
-  assert.equal(await lydBytes(side, id), 128 * KB);
-  assert.equal((await tal(miljoe)).mailKald, foer.mailKald);
-  await side.unroute('**/transskriber');
-  await knap(side, 'Prøv igen').click();
-  await vis(side, SENDT);
-  assert.equal((await tal(miljoe)).mailKald - foer.mailKald, 1);
+  await vis(side, SENDT, 30000);
+  const efter = await tal(miljoe);
+  assert.equal(efter.geminiKald - foer.geminiKald, 1);
+  assert.equal(efter.referatKald - foer.referatKald, 1);
+  assert.equal(efter.mailKald - foer.mailKald, 1);
+  assert.equal((await note(side, id)).status, 'sendt');
   await kontekst.close();
 });
 
@@ -470,5 +474,81 @@ test('fuldt lager, før mailen sendes: besked om plads, ingen mail, og Prøv ige
   const efter = await tal(miljoe);
   assert.equal(efter.mailKald - foer.mailKald, 1);
   assert.equal(efter.referatKald - foer.referatKald, 1);
+  await kontekst.close();
+});
+
+// Fejlen 17. dec. 2026: telefonens skærm låste, og iOS lukkede forbindelsen ca. 48 s efter Send, mens serveren
+// arbejdede. Serveren stoppede, og hvert Prøv igen startede forfra og betalte igen. Nu gør serveren arbejdet færdigt,
+// og appen henter svaret med korte kald (GET /job).
+
+test('forbindelsen lukkes, efter lyden er sendt, mens serveren arbejder: referatet kommer alligevel, betalt én gang', async () => {
+  const { kontekst, side } = await nyTelefon(miljoe);
+  await logInd(side);
+  const bytes = 256 * KB;
+  const id = await lagOptagelse(side, { bytes });
+  const foer = await tal(miljoe);
+  await saetNaesteFejl(miljoe, 'lukEfterUpload');
+  await sendLagt(side, 'Låst skærm');
+  await vis(side, SENDT, 30000);
+  const efter = await tal(miljoe);
+  assert.equal(efter.geminiKald - foer.geminiKald, 1, 'transskriptionen blev ikke lavet igen');
+  assert.equal(efter.referatKald - foer.referatKald, 1);
+  assert.equal(efter.mailKald - foer.mailKald, 1);
+  assert.equal(efter.modtaget.bytes, bytes);
+  assert.equal((await note(side, id)).status, 'sendt');
+  await kontekst.close();
+});
+
+test('forbindelsen svigter hele tiden: "Forbindelsen blev afbrudt", og Prøv igen henter serverens svar uden at sende lyden igen', async () => {
+  const { kontekst, side } = await nyTelefon(miljoe);
+  await side.addInitScript(() => { globalThis.__BIDDER__ = { ventMs: [10, 10] }; globalThis.__JOB__ = { pauseMs: 50, maksNetfejl: 3 }; });
+  await logInd(side);
+  const bytes = 256 * KB;
+  const id = await lagOptagelse(side, { bytes });
+  const foer = await tal(miljoe);
+  await saetNaesteFejl(miljoe, 'lukAlt');
+  await sendLagt(side, 'Låst igen');
+  await vis(side, 'Forbindelsen blev afbrudt, før referatet var færdigt. Optagelsen er gemt.', 30000);
+  assert.equal(await side.getByText('Ingen forbindelse').count(), 0);
+  assert.equal(await lydBytes(side, id), bytes);
+  const n = await note(side, id);
+  assert.equal(n.status, 'fejl');
+  assert.match(n.job, /^[0-9a-f-]{36}$/);
+  assert.equal((await tal(miljoe)).geminiKald - foer.geminiKald, 1);
+  // Forbindelsen er god igen: Prøv igen henter det færdige referat. Lyden sendes ikke, og Google kaldes ikke igen.
+  await saetNaesteFejl(miljoe, 'ingen');
+  const modtagetFoer = (await tal(miljoe)).modtaget;
+  await knap(side, 'Prøv igen').click();
+  await vis(side, SENDT, 30000);
+  const efter = await tal(miljoe);
+  assert.equal(efter.geminiKald - foer.geminiKald, 1);
+  assert.equal(efter.referatKald - foer.referatKald, 1);
+  assert.equal(efter.mailKald - foer.mailKald, 1);
+  assert.deepEqual(efter.modtaget, modtagetFoer);
+  assert.equal(await lydBytes(side, id), 0);
+  await kontekst.close();
+});
+
+test('ældre iPhone (iOS 15.4-16): uden AbortSignal.timeout, AbortSignal.any og skærmlås sendes referatet', async () => {
+  const { kontekst, side } = await nyTelefon(miljoe);
+  await side.addInitScript(() => {
+    delete AbortSignal.timeout;
+    delete AbortSignal.any;
+    delete Navigator.prototype.wakeLock;
+    delete navigator.wakeLock;
+  });
+  await logInd(side);
+  assert.deepEqual(await side.evaluate(() => [typeof AbortSignal.timeout, typeof AbortSignal.any, 'wakeLock' in navigator]), ['undefined', 'undefined', false]);
+  const fejl = [];
+  side.on('pageerror', (e) => fejl.push(String(e)));
+  const id = await lagOptagelse(side, { bytes: 128 * KB });
+  const foer = await tal(miljoe);
+  // Og forbindelsen lukkes undervejs, som på kollegaens telefon.
+  await saetNaesteFejl(miljoe, 'lukEfterUpload');
+  await sendLagt(side, 'Gammel iPhone');
+  await vis(side, SENDT, 30000);
+  assert.equal((await tal(miljoe)).geminiKald - foer.geminiKald, 1);
+  assert.equal((await note(side, id)).status, 'sendt');
+  assert.deepEqual(fejl, []);
   await kontekst.close();
 });
