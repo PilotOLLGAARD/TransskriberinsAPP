@@ -76,7 +76,7 @@ function lavNoegleHenter(tenantId, hent, nu) {
 
 /**
  * @param {{tenantId: string, clientId: string, hent?: typeof fetch, nu?: () => number}} valg
- * @returns {(autorisation: string|undefined) => Promise<{ok: true} | {ok: false, status: 401|403|503, grund: string}>}
+ * @returns {(autorisation: string|undefined) => Promise<{ok: true, bruger?: string} | {ok: false, status: 401|403|503, grund: string}>}
  */
 function lavAdgangsTjek({ tenantId, clientId, hent = (...a) => fetch(...a), nu = Date.now }) {
   const tid = String(tenantId || '').trim().toLowerCase();
@@ -124,7 +124,8 @@ function lavAdgangsTjek({ tenantId, clientId, hent = (...a) => fetch(...a), nu =
       // Alle ansatte i ØLLGAARDs tenant har adgang. Gæster (acct = 1) har ikke.
       if (c.acct === undefined || c.acct === null || String(c.acct) !== '0') return afvist(403, 'ikke-medarbejder');
 
-      return { ok: true };
+      // Brugeren (tenant og oid) binder et job til den, der startede det (GET /job). Aldrig til adgang.
+      return typeof c.oid === 'string' && c.oid ? { ok: true, bruger: `${tid}:${c.oid.toLowerCase()}` } : { ok: true };
     } catch {
       return afvist(401, 'ugyldigt-bevis');
     }

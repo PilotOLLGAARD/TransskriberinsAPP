@@ -189,3 +189,8 @@ test('uden tenant eller client afvises alt', async () => {
   const svar = await lavTjek({ tenantId: '' }).tjek(bevis(medarbejder()));
   assert.equal(svar.ok, false);
 });
+
+test('brugeren (tenant og oid) gives med, så et job kun kan hentes af den, der startede det', async () => {
+  const oid = '11111111-2222-3333-4444-555555555555';
+  assert.deepEqual(await lavTjek().tjek(bevis(medarbejder({ oid }))), { ok: true, bruger: `${TENANT}:${oid}` });
+});

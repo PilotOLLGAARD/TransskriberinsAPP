@@ -9,6 +9,7 @@ const {
   laesAfsnit, skalerTider, delLangeAfsnit, delLangeAfsnitIDele, harTider, samletTekst, lavBilag,
 } = require('./afsnit.js');
 const { samlDele, medTidsrum } = require('./samling.js');
+const { lavJobs, laesJobId } = require('./jobs.js');
 
 /** Bilaget med tidsrum i hul-teksterne. Hullerne tælles i rækkefølge hen over alle grupper. */
 function medTidsrumIBilag(bilag, mangler) {
@@ -145,11 +146,91 @@ function laesDele(krop) {
  * /transskriber med x-kun-tekst: 1 giver kun teksten. /referat laver ét referat af flere delteksters.
  */
 function lavHandler({
-  konfig, tjekAdgang, gemini, referat, pdf, docx = wordDel, log = standardLog,
+  konfig, tjekAdgang, gemini, referat, pdf, docx = wordDel, log = standardLog, job: jobValg = {},
 }) {
+  const jobs = lavJobs(jobValg);
+
   function sendJson(res, cors, status, krop) {
     res.writeHead(status, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify(krop));
+  }
+
+  /** Et gemt svar ({ status, krop }) fra et job. */
+  function sendGemt(res, cors, { status, krop }) {
+    res.writeHead(status, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(krop);
+  }
+
+  /**
+   * Står i stedet for forbindelsen, mens et job arbejder: svaret samles her og gemmes, så det kan hentes igen.
+   * Den lukker aldrig, så arbejdet fortsætter, også når telefonen mister forbindelsen (lavAfbryder afbryder ikke).
+   */
+  function lavOpsamler() {
+    const o = {
+      status: 500,
+      krop: '',
+      headersSent: false,
+      writableEnded: false,
+      writeHead(status) { o.status = status; o.headersSent = true; return o; },
+      end(krop = '') { o.krop = String(krop); o.writableEnded = true; return o; },
+      on() { return o; },
+    };
+    return o;
+  }
+
+  /**
+   * Et job: arbejdet skriver til en opsamler, svaret gemmes kort i hukommelsen og sendes til telefonen,
+   * hvis den stadig er forbundet. Er jobbet allerede startet (samme id), startes intet nyt: svaret gives, når det er klar.
+   */
+  async function medJob(req, res, cors, id, ejer, arbejde) {
+    const findes = jobs.find(id, ejer);
+    if (findes) {
+      req.resume();
+      return sendGemt(res, cors, await findes.loefte);
+    }
+    // Et id, en anden bruger har brugt, kan ikke bruges igen (et tilfældigt UUID gentages ikke i praksis).
+    if (jobs.findes(id)) {
+      req.resume();
+      return sendJson(res, cors, 409, { fejl: 'job-findes' });
+    }
+    jobs.start(id, ejer);
+    res.on('close', () => {
+      // Telefonen lukkede forbindelsen før svaret: arbejdet fortsætter, og svaret gemmes til GET /job.
+      if (!res.writableEnded) log({ haendelse: 'job-fortsat' });
+    });
+    const o = lavOpsamler();
+    try {
+      await arbejde(o);
+    } catch (e) {
+      const linje = { haendelse: 'uventet-fejl' };
+      if (fejltype(e)) linje.fejltype = fejltype(e);
+      log(linje);
+    }
+    if (!o.writableEnded) {
+      o.status = 500;
+      o.krop = JSON.stringify({ fejl: 'server-ikke-klar' });
+    }
+    const svar = { status: o.status, krop: o.krop };
+    jobs.afslut(id, svar);
+    try {
+      if (!res.writableEnded && !res.destroyed && !res.stream?.destroyed) sendGemt(res, cors, svar);
+    } catch { /* forbindelsen er lukket; svaret er gemt */ }
+  }
+
+  /** GET /job/<id>: svaret, når jobbet er færdigt (venter højst kort), 202 mens det kører, 404 når det ikke findes. */
+  async function hentJob(req, res, cors, sti, ejer) {
+    const id = laesJobId(sti.slice('/job/'.length));
+    const job = id ? jobs.find(id, ejer) : null;
+    if (!job) {
+      log({ haendelse: 'job-ukendt' });
+      return sendJson(res, cors, 404, { fejl: 'ukendt-job' });
+    }
+    const stop = new AbortController();
+    res.on('close', () => stop.abort());
+    const svar = await jobs.vent(job, stop.signal);
+    if (!svar) return sendJson(res, cors, 202, { status: 'koerer' });
+    log({ haendelse: 'job-hentet' });
+    return sendGemt(res, cors, svar);
   }
 
   /** Afviser en anmodning og logger hvorfor, kun med en fast grund og status. */
@@ -331,8 +412,8 @@ function lavHandler({
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         ...cors,
-        'access-control-allow-methods': 'POST',
-        'access-control-allow-headers': 'authorization, content-type, x-titel, x-type, x-varighed, x-optaget, x-kun-tekst, x-referat-mangler, x-afsnit, x-smaabidder, x-reserve',
+        'access-control-allow-methods': 'GET, POST',
+        'access-control-allow-headers': 'authorization, content-type, x-titel, x-type, x-varighed, x-optaget, x-kun-tekst, x-referat-mangler, x-afsnit, x-smaabidder, x-reserve, x-job',
         'access-control-max-age': '600',
       });
       res.end();
@@ -340,8 +421,9 @@ function lavHandler({
     }
 
     const sti = new URL(req.url, 'http://x').pathname;
-    if (sti !== '/transskriber' && sti !== '/referat') return sendJson(res, cors, 404, { fejl: 'ikke-fundet' });
-    if (req.method !== 'POST') return sendJson(res, cors, 405, { fejl: 'forkert-metode' });
+    const erJob = sti.startsWith('/job/');
+    if (sti !== '/transskriber' && sti !== '/referat' && !erJob) return sendJson(res, cors, 404, { fejl: 'ikke-fundet' });
+    if (req.method !== (erJob ? 'GET' : 'POST')) return sendJson(res, cors, 405, { fejl: 'forkert-metode' });
     if (!konfig) return afvis(res, cors, 500, 'konfiguration-mangler', 'server-ikke-klar');
 
     const adgang = await tjekAdgang(req.headers.authorization);
@@ -350,8 +432,17 @@ function lavHandler({
       return sendJson(res, cors, adgang.status, { fejl: ADGANG_FEJL[adgang.status] || 'tjeneste' });
     }
 
-    if (sti === '/referat') return referatAfDele(req, res, cors);
+    const ejer = typeof adgang.bruger === 'string' ? adgang.bruger : '';
+    if (erJob) return hentJob(req, res, cors, sti, ejer);
+    const arbejde = (r) => (sti === '/referat' ? referatAfDele(req, r, cors) : transskriber(req, r, cors));
+    // Med x-job gør serveren arbejdet færdigt, også hvis telefonen mister forbindelsen, og gemmer svaret kort.
+    const jobId = laesJobId(req.headers['x-job']);
+    if (jobId) return medJob(req, res, cors, jobId, ejer, arbejde);
+    return arbejde(res);
+  }
 
+  /** POST /transskriber efter adgangstjekket. res kan være forbindelsen eller et jobs opsamler. */
+  async function transskriber(req, res, cors) {
     // Over 2½ time afvises, før lyden læses. Appen afviser selv, når den kender varigheden.
     const varighed = laesVarighedTilModel(req.headers['x-varighed']);
     if (varighed !== null && varighed > MAX_UPLOAD_SEK) return afvis(res, cors, 413, 'for-lang', 'for-lang');

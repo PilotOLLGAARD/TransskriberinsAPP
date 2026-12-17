@@ -62,13 +62,13 @@ function falskDocx(svar = () => Buffer.from('PK-falsk')) {
 }
 
 async function start({
-  konfig = KONFIG, tjekAdgang = adgangOk, gemini = falskGemini(), referat = falskReferat(), pdf = falskPdf(), docx = falskDocx(),
+  konfig = KONFIG, tjekAdgang = adgangOk, gemini = falskGemini(), referat = falskReferat(), pdf = falskPdf(), docx = falskDocx(), job = {},
 } = {}) {
   const logs = [];
   const laest = [];
   // docx: false bruger handlerens egen, rigtige Word-del.
   const handler = lavHandler({
-    konfig, tjekAdgang, gemini, referat, pdf, ...(docx ? { docx } : {}), log: (o) => logs.push(JSON.stringify(o)),
+    konfig, tjekAdgang, gemini, referat, pdf, ...(docx ? { docx } : {}), log: (o) => logs.push(JSON.stringify(o)), job,
   });
   const server = http.createServer((req, res) => {
     const slut = res.end.bind(res);
@@ -929,4 +929,159 @@ test('/referat tager imod 60 bidder (4 timer, hvor alt er blokeret ned til 5-min
   const s = await start();
   const b = { startSek: 0, overlapSek: 0, varighedSek: 300, tekst: 'a' };
   assert.equal((await postReferat(s.adresse, { dele: [{ bidder: Array(60).fill(b) }] })).status, 200);
+});
+
+// Job: telefonen mistede forbindelsen midt i en lang forespørgsel (fejlen 17. dec. 2026: skærmen låste efter ca. 48 s,
+// serveren stoppede, og transskriptionen var betalt tre gange). Med x-job gør serveren arbejdet færdigt og gemmer svaret
+// kort i hukommelsen, så telefonen kan hente det med GET /job/<id>.
+
+const JOB = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const JOB2 = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+
+/** Gemini, der venter, til testen slipper den. */
+function ventendeGemini(tekst = 'Hej fra mødet') {
+  let slip;
+  const port = new Promise((ok) => { slip = ok; });
+  const g = falskGemini(async () => { await port; return { tekst }; });
+  g.slip = () => slip();
+  return g;
+}
+
+const hentJob = (adresse, id = JOB, headers = {}) => fetch(`${adresse}/job/${id}`, { headers: { authorization: 'Bearer x', ...headers } });
+const vent = (ms) => new Promise((ok) => setTimeout(ok, ms));
+async function indtil(betingelse) {
+  for (let i = 0; i < 200 && !betingelse(); i++) await vent(5);
+  assert.ok(betingelse());
+}
+
+test('job: forbindelsen lukkes midt i forespørgslen, men serveren gør arbejdet færdigt, og svaret kan hentes én gang betalt', async () => {
+  const gemini = ventendeGemini();
+  const s = await start({ gemini, job: { ventMs: 2000 } });
+  const ctrl = new AbortController();
+  // Telefonen går i dvale: forbindelsen lukkes, før Gemini svarer.
+  const lukket = fetch(`${s.adresse}/transskriber`, {
+    method: 'POST', headers: { 'content-type': 'audio/mp4', authorization: 'Bearer x', 'x-job': JOB2 }, body: Buffer.from('lyd'), signal: ctrl.signal,
+  }).catch(() => 'lukket');
+  await indtil(() => s.gemini.kald === 1);
+  ctrl.abort();
+  assert.equal(await lukket, 'lukket');
+  await vent(20);
+  gemini.slip();
+  const svar = await hentJob(s.adresse, JOB2);
+  assert.equal(svar.status, 200);
+  const j = await svar.json();
+  assert.equal(j.tekst, 'Hej fra mødet');
+  assert.equal(j.referat.opsummering, 'HEMMELIGT-REFERAT');
+  assert.ok(j.docx);
+  assert.equal(s.gemini.kald, 1, 'ingen ny transskription');
+  // Kan hentes igen (svaret kan også gå tabt på vejen), uden nyt kald.
+  assert.equal((await hentJob(s.adresse, JOB2)).status, 200);
+  assert.equal(s.gemini.kald, 1);
+  assert.equal(s.referat.kald, 1);
+  assert.ok(s.logs.some((l) => l.includes('"haendelse":"job-fortsat"')), s.logs.join('\n'));
+});
+
+test('job: mens arbejdet kører, venter GET højst ventMs og svarer 202', async () => {
+  const gemini = ventendeGemini();
+  const s = await start({ gemini, job: { ventMs: 50 } });
+  const igang = post(s.adresse, { headers: { 'x-job': JOB } });
+  await indtil(() => s.gemini.kald === 1);
+  const foer = Date.now();
+  const svar = await hentJob(s.adresse);
+  assert.equal(svar.status, 202);
+  assert.deepEqual(await svar.json(), { status: 'koerer' });
+  assert.ok(Date.now() - foer >= 40);
+  // Bliver jobbet færdigt under ventetiden, kommer svaret straks.
+  const s2 = await start({ gemini: ventendeGemini(), job: { ventMs: 5000 } });
+  const igang2 = post(s2.adresse, { headers: { 'x-job': JOB } });
+  await indtil(() => s2.gemini.kald === 1);
+  const hentet = hentJob(s2.adresse);
+  await vent(30);
+  s2.gemini.slip();
+  assert.equal((await hentet).status, 200);
+  assert.equal((await igang2).status, 200);
+  gemini.slip();
+  assert.equal((await igang).status, 200);
+});
+
+test('job: ukendt job giver 404 uden kald, og GET kræver adgang først', async () => {
+  const s = await start();
+  const svar = await hentJob(s.adresse);
+  assert.equal(svar.status, 404);
+  assert.deepEqual(await svar.json(), { fejl: 'ukendt-job' });
+  const uden = await start({ tjekAdgang: async () => ({ ok: false, status: 401, grund: 'udloebet' }) });
+  assert.equal((await hentJob(uden.adresse)).status, 401);
+  assert.equal(s.gemini.kald + uden.gemini.kald, 0);
+  // Et ugyldigt id slås aldrig op.
+  assert.equal((await hentJob(s.adresse, '..%2F..%2Fx')).status, 404);
+});
+
+test('job: kun brugeren, der startede jobbet, kan hente det', async () => {
+  let bruger = 'tenant:anna';
+  const s = await start({ tjekAdgang: async () => ({ ok: true, bruger }), job: { ventMs: 10 } });
+  assert.equal((await post(s.adresse, { headers: { 'x-job': JOB } })).status, 200);
+  bruger = 'tenant:bo';
+  assert.equal((await hentJob(s.adresse)).status, 404);
+  bruger = 'tenant:anna';
+  assert.equal((await hentJob(s.adresse)).status, 200);
+});
+
+test('job: svaret slettes fra hukommelsen efter gemMs', async () => {
+  const s = await start({ job: { gemMs: 30 } });
+  assert.equal((await post(s.adresse, { headers: { 'x-job': JOB } })).status, 200);
+  assert.equal((await hentJob(s.adresse)).status, 200);
+  await vent(80);
+  assert.equal((await hentJob(s.adresse)).status, 404);
+});
+
+test('job: samme job sendt igen starter ikke forfra', async () => {
+  const s = await start();
+  const a = await (await post(s.adresse, { headers: { 'x-job': JOB } })).json();
+  const b = await (await post(s.adresse, { headers: { 'x-job': JOB } })).json();
+  assert.equal(s.gemini.kald, 1);
+  assert.deepEqual(a, b);
+});
+
+test('job: en fejl gemmes også, så GET giver samme fejl som POST', async () => {
+  const s = await start({ gemini: falskGemini(async () => { throw new GeminiFejl('format', 'x'); }) });
+  assert.equal((await post(s.adresse, { headers: { 'x-job': JOB } })).status, 422);
+  const svar = await hentJob(s.adresse);
+  assert.equal(svar.status, 422);
+  assert.deepEqual(await svar.json(), { fejl: 'kan-ikke-behandles' });
+});
+
+test('job: /referat med x-job gemmes og kan hentes', async () => {
+  const s = await start();
+  const krop = { dele: [{ bidder: [{ startSek: 0, overlapSek: 0, varighedSek: 60, tekst: 'Vi bestiller stilladset.' }] }] };
+  const svar = await postReferat(s.adresse, krop, { headers: { 'x-job': JOB } });
+  assert.equal(svar.status, 200);
+  const hentet = await hentJob(s.adresse);
+  assert.equal(hentet.status, 200);
+  assert.equal((await hentet.json()).referat.opsummering, 'HEMMELIGT-REFERAT');
+  assert.equal(s.referat.kald, 1);
+});
+
+test('job: uden x-job (ældre apps) og med et ugyldigt id er alt som før, og intet gemmes', async () => {
+  const s = await start();
+  assert.equal((await post(s.adresse)).status, 200);
+  assert.equal((await post(s.adresse, { headers: { 'x-job': 'ikke-et-id' } })).status, 200);
+  assert.equal((await hentJob(s.adresse, 'ikke-et-id')).status, 404);
+});
+
+test('job: højst maksJobs gemte svar; de ældste færdige slettes først', async () => {
+  const s = await start({ job: { maksJobs: 2 } });
+  const ider = [JOB, JOB2, '9b2e3c1a-1111-4222-8333-444455556666'];
+  for (const id of ider) assert.equal((await post(s.adresse, { headers: { 'x-job': id } })).status, 200);
+  assert.equal((await hentJob(s.adresse, ider[0])).status, 404);
+  assert.equal((await hentJob(s.adresse, ider[1])).status, 200);
+  assert.equal((await hentJob(s.adresse, ider[2])).status, 200);
+});
+
+test('job: preflight tillader GET og x-job', async () => {
+  const s = await start();
+  const svar = await fetch(`${s.adresse}/job/${JOB}`, { method: 'OPTIONS', headers: { origin: OPRINDELSE, 'access-control-request-method': 'GET' } });
+  assert.equal(svar.status, 204);
+  assert.match(svar.headers.get('access-control-allow-methods'), /GET/);
+  const pre = await fetch(`${s.adresse}/transskriber`, { method: 'OPTIONS', headers: { origin: OPRINDELSE, 'access-control-request-method': 'POST' } });
+  assert.ok(pre.headers.get('access-control-allow-headers').includes('x-job'));
 });
