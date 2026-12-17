@@ -26,6 +26,7 @@ function alleFejltyper() {
     /visFejl\('(\w+)'\)/g,
     /e\?\.type \|\| '(\w+)'/g,
     /\? '(plads\w*)' :/g,
+    /onLine === false \? '(\w+)' : '(\w+)'/g,
   ];
   for (const kilde of Object.values(KILDER)) {
     for (const m of moenstre) for (const fund of kilde.matchAll(m)) for (const t of fund.slice(1)) if (t) typer.add(t);
@@ -38,7 +39,7 @@ function alleFejltyper() {
 
 test('fundet de kendte fejltyper i koden', () => {
   const typer = alleFejltyper();
-  for (const t of ['net', 'login', 'adgang', 'tjeneste', 'kanIkkeBehandles', 'ingenTale', 'mailFejl', 'mailUkendt',
+  for (const t of ['net', 'forbindelse', 'login', 'adgang', 'tjeneste', 'kanIkkeBehandles', 'ingenTale', 'mailFejl', 'mailUkendt',
     'mikrofonNaegtet', 'kanIkkeOptage', 'ingenFlereDele', 'plads', 'pladsTom', 'pladsMangler', 'lagerTom', 'maksNaaet', 'tomOptagelse', 'afbrudt',
     'ikkeLydfil', 'forStorFil', 'filKanIkkeLaeses', 'wavKodning']) {
     assert.ok(typer.has(t), `${t} blev ikke fundet`);
@@ -130,4 +131,10 @@ test('nye beskeder: stoppet, forLangUdelt og mailAfvist er forståelige og siger
   assert.match(besked('mailAfvist'), /Microsoft/);
   assert.match(besked('mailAfvist'), /Referatet er gemt/);
   assert.match(besked('mailAfvist'), /rw@ollgaard\.dk/);
+});
+
+test('en afbrudt forbindelse siger ikke "Ingen forbindelse" (fejlen 17. dec. 2026)', () => {
+  assert.doesNotMatch(besked('forbindelse'), /Ingen forbindelse/);
+  assert.match(besked('forbindelse'), /afbrudt/);
+  assert.match(besked('forbindelse'), /gemt/);
 });

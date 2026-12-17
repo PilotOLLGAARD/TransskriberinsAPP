@@ -7,6 +7,8 @@ const SERVER_ADRESSE = 'https://SERVER-ADRESSE-SAETTES-VED-UDRULNING.invalid';
 
 export const API_URL = LOKAL ? '/transskriber' : `${SERVER_ADRESSE}/transskriber`;
 export const REFERAT_URL = LOKAL ? '/referat' : `${SERVER_ADRESSE}/referat`;
+// Svaret på et job, når forbindelsen blev lukket, før svaret kom (GET /job/<id>).
+export const JOB_URL = LOKAL ? '/job' : `${SERVER_ADRESSE}/job`;
 // Lange optagelser sendes i bidder: 30 min. med 30 s overlap, kun når en del er over 35 min.
 // Blokerer Googles filter en bid, prøves den i småbidder på 10 min. Browsertestene kan sætte mindre værdier.
 export const BIDDER = {

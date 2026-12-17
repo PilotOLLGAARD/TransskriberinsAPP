@@ -37,10 +37,15 @@ function falskLager(noter = []) {
   };
 }
 
-function opsaet({ noter = [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', oprettet: 1 }], sendLyd, sendMail, hentBevis, nu, aktivAndetSted, sendReferat, vedAendring, vedUpload, opdeling, bidder, vedBidder, vent = async () => {}, omkodning, vedAdvarsel } = {}) {
+function opsaet({ noter = [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', oprettet: 1 }], sendLyd, sendMail, hentBevis, nu, aktivAndetSted, sendReferat, vedAendring, vedUpload, opdeling, bidder, vedBidder, vent = async () => {}, omkodning, vedAdvarsel, hentJob } = {}) {
   const lager = falskLager(noter);
-  const t = { lydKald: 0, mailKald: [], lydListe: [], referatKald: [] };
+  const t = { lydKald: 0, mailKald: [], lydListe: [], referatKald: [], jobKald: [], vent: [] };
   const forloeb = lavForloeb({
+    hentJob: async (...a) => {
+      t.jobKald.push(a);
+      if (hentJob) return hentJob(...a);
+      throw Object.assign(new Error('forbindelse'), { type: 'forbindelse', ukendtJob: true });
+    },
     lager,
     nu,
     aktivAndetSted,
@@ -74,6 +79,7 @@ function opsaet({ noter = [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', op
   return { lager, t, forloeb };
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const fejl = (type) => async () => { throw Object.assign(new Error(type), { type }); };
 
 test('succes gemmer teksten, og lyden bevares', async () => {
@@ -323,7 +329,9 @@ const REFERAT_SVAR = { tekst: 'Fuld tekst', titel: 'AI-titel', referat: { opsumm
 test('behandl sender titel, varighed og tidspunkt med', async () => {
   const s = opsaet({ noter: [{ id: 'a', status: STATUS.GEMT, mime: 'audio/mp4', oprettet: 7, titel: 'Tag', type: 'moede', varighedMs: 9000 }] });
   await s.forloeb.behandl('a');
-  assert.deepEqual(s.t.lydArgs[3], { titel: 'Tag', type: 'moede', varighedMs: 9000, oprettet: 7 });
+  const { job, ...meta } = s.t.lydArgs[3];
+  assert.deepEqual(meta, { titel: 'Tag', type: 'moede', varighedMs: 9000, oprettet: 7 });
+  assert.match(job, UUID);
 });
 
 test('behandl gemmer referat, pdf og AI-titel', async () => {
@@ -358,7 +366,8 @@ test('tomt navn gemmes som navngivet uden titel', async () => {
 
 test('navnet overlever netværksfejl og genforsøg', async () => {
   let forsoeg = 0;
-  const s = opsaet({ sendLyd: async () => { forsoeg++; if (forsoeg === 1) throw Object.assign(new Error(), { type: 'net' }); return { ...REFERAT_SVAR, titel: 'Møde om tag' }; } });
+  // Tre netfejl: den første og de to automatiske genforsøg.
+  const s = opsaet({ sendLyd: async () => { forsoeg++; if (forsoeg <= 3) throw Object.assign(new Error(), { type: 'net' }); return { ...REFERAT_SVAR, titel: 'Møde om tag' }; } });
   await s.forloeb.navngivOgSend('a', 'Møde om tag');
   assert.equal(s.lager.kort.get('a').status, STATUS.FEJL);
   await s.forloeb.behandlOgSend('a');
@@ -625,7 +634,8 @@ test('tre dele giver tre lydkald med kunTekst og ét referatkald', async () => {
   }
   assert.equal(s.t.referatKald.length, 1);
   const [krop, bevis] = s.t.referatKald[0];
-  const { dele, ...resten } = krop;
+  const { dele, job, ...resten } = krop;
+  assert.match(job, UUID);
   assert.deepEqual(resten, { titel: 'Møde', type: 'moede', varighedMs: 90000, oprettet: 7 });
   assert.deepEqual(dele.map((d) => d.bidder.map((b) => b.tekst)), [['Tekst del0'], ['Tekst del1'], ['Tekst del2']]);
   assert.deepEqual(dele.map((d) => d.afbrudt), [false, true, true]);
@@ -995,7 +1005,8 @@ test('referatMangler: teksten gemmes som deltekst, og referatet laves via /refer
   await s.forloeb.behandlOgSend('f');
   assert.equal(s.t.lydKald, 1);
   assert.equal(s.t.referatKald.length, 1);
-  const { dele, ...resten } = s.t.referatKald[0][0];
+  const { dele, job, ...resten } = s.t.referatKald[0][0];
+  assert.match(job, UUID);
   assert.deepEqual(resten, { titel: 'Møde', type: 'moede', varighedMs: 95 * 60 * 1000, oprettet: 1234 });
   assert.equal(dele[0].bidder[0].tekst, 'Hej fra pladsen');
   const n = s.lager.kort.get('f');
@@ -1789,3 +1800,101 @@ test('en hel optagelse uden tale, også med den anden model, er uden tale som f�
   assert.equal(s.t.lydKald, 2);
   assert.equal(s.lager.kort.get('a').fejlType, 'ingenTale');
 });
+
+// Fejlen 17. dec. 2026: skærmen låste, og forbindelsen blev lukket ca. 48 s efter Send, fem gange. Transskriptionen
+// var betalt tre gange. Nu har hver afsendelse et job-id, så serverens svar kan hentes uden at starte forfra.
+
+const afbrudt = () => Object.assign(new Error('forbindelse'), { type: 'forbindelse' });
+
+test('hel note: job-id gemmes på noten, før lyden sendes, og fjernes, når svaret er gemt', async () => {
+  let gemtFoer;
+  const s = opsaet({ sendLyd: async (lyd, mime, bevis, meta) => { gemtFoer = s.lager.kort.get('a').job; assert.equal(gemtFoer, meta.job); return { tekst: 'Hej' }; } });
+  await s.forloeb.behandl('a');
+  assert.match(gemtFoer, UUID);
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+  assert.equal(s.lager.kort.get('a').job, undefined);
+});
+
+test('hel note: en afbrudt forbindelse prøves selv igen, og serverens færdige svar hentes uden at sende lyden igen', async () => {
+  const vent = [];
+  const s = opsaet({
+    vent: async (ms) => { vent.push(ms); },
+    sendLyd: async () => { throw afbrudt(); },
+    hentJob: async () => ({ tekst: 'Hej fra serveren', referat: { opsummering: 'R' } }),
+  });
+  await s.forloeb.behandl('a');
+  const n = s.lager.kort.get('a');
+  assert.equal(n.status, STATUS.TEKST_KLAR);
+  assert.equal(n.tekst, 'Hej fra serveren');
+  assert.equal(s.t.lydKald, 1, 'lyden sendes kun én gang');
+  assert.deepEqual(vent, [20000]);
+  assert.equal(s.t.jobKald[0][0], s.t.lydListe[0][3].job);
+});
+
+test('hel note: bliver forbindelsen ved med at svigte, står der "forbindelse", ikke "Ingen forbindelse", og job-id gemmes til Prøv igen', async () => {
+  const s = opsaet({ sendLyd: async () => { throw afbrudt(); }, hentJob: async () => { throw afbrudt(); } });
+  await s.forloeb.behandl('a');
+  const n = s.lager.kort.get('a');
+  assert.equal(n.status, STATUS.FEJL);
+  assert.equal(n.fejlType, 'forbindelse');
+  assert.match(n.job, UUID);
+  assert.equal(s.t.lydKald, 1);
+});
+
+test('Prøv igen: er serveren færdig, hentes referatet uden at sende lyden eller betale igen', async () => {
+  const job = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const s = opsaet({
+    noter: [{ id: 'a', status: STATUS.FEJL, fejlType: 'forbindelse', fremdrift: 'laver', mime: 'audio/mp4', oprettet: 1, job }],
+    hentJob: async (id) => { assert.equal(id, job); return { tekst: 'Hej', referat: { opsummering: 'R' } }; },
+  });
+  await s.forloeb.behandl('a');
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+  assert.equal(s.t.lydKald, 0);
+  assert.equal(s.t.jobKald.length, 1);
+});
+
+test('Prøv igen: kender serveren ikke jobbet (genstart, en anden server, over 15 min.), sendes lyden med et nyt job', async () => {
+  const job = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const s = opsaet({ noter: [{ id: 'a', status: STATUS.FEJL, fejlType: 'forbindelse', mime: 'audio/mp4', oprettet: 1, job }] });
+  await s.forloeb.behandl('a');
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+  assert.equal(s.t.lydKald, 1);
+  assert.notEqual(s.t.lydListe[0][3].job, job);
+});
+
+test('Prøv igen: et gemt fejlsvar bruges aldrig igen; lyden sendes med et nyt job', async () => {
+  const job = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const s = opsaet({
+    noter: [{ id: 'a', status: STATUS.FEJL, fejlType: 'tjeneste', mime: 'audio/mp4', oprettet: 1, job }],
+    hentJob: async () => { throw Object.assign(new Error('tjeneste'), { type: 'tjeneste' }); },
+  });
+  await s.forloeb.behandl('a');
+  assert.equal(s.lager.kort.get('a').status, STATUS.TEKST_KLAR);
+  assert.equal(s.t.lydKald, 1);
+  assert.notEqual(s.t.lydListe[0][3].job, job);
+});
+
+test('hel note: den anden model (tom tekst) får sit eget job', async () => {
+  let n = 0;
+  const s = opsaet({ sendLyd: async () => (n++ === 0 ? { tekst: '' } : { tekst: 'Hej' }) });
+  await s.forloeb.behandl('a');
+  assert.equal(s.t.lydKald, 2);
+  assert.match(s.t.lydListe[1][3].job, UUID);
+  assert.notEqual(s.t.lydListe[0][3].job, s.t.lydListe[1][3].job);
+});
+
+
+for (const [type, samme] of [['forbindelse', true], ['tjeneste', false]]) {
+  test(`bidder: efter ${type} sendes ${samme ? 'samme job (serveren giver sit svar uden nyt kald)' : 'et nyt job'}`, async () => {
+    let n = 0;
+    const s = opsaet({ noter: [DELT], sendLyd: async (...a) => { if (n++ === 0) throw Object.assign(new Error(type), { type }); return delTekst(...a); } });
+    await s.forloeb.behandl(DELT.id);
+    // Bidderne sendes samtidig: genforsøget er kaldet med samme lyd som det første.
+    const foerste = s.t.lydListe[0];
+    const igen = s.t.lydListe.find((x, i) => i > 0 && x[0] === foerste[0]);
+    const [a, b] = [foerste[3].job, igen[3].job];
+    assert.match(a, UUID);
+    assert.equal(a === b, samme);
+    assert.equal(new Set(s.t.lydListe.map((x) => x[3].job)).size, s.t.lydListe.length - (samme ? 1 : 0));
+  });
+}

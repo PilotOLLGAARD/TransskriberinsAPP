@@ -2,6 +2,7 @@ import { FORTRYD_MS, OPBEVARING_MS, STATUS, efterGenstart } from './tilstand.js'
 import * as standardOpdeling from './opdeling/index.js';
 import { BIDDER } from './konfig.js';
 import * as standardOmkodning from './omkodning.js';
+import { nyJobId } from './transskribering.js';
 
 // Optager og sender kan stå tilbage, hvis lageret svigtede. Dobbeltkald forhindres af eneAdgang.
 const KAN_BEHANDLES = new Set([STATUS.GEMT, STATUS.FEJL, STATUS.OPTAGER, STATUS.SENDER]);
@@ -18,7 +19,12 @@ const PROEV_SMAA = new Set(['kanIkkeBehandles', 'blokeret']);
 const REST_TOLERANCE_MS = 3000;
 // Midlertidige fejl ventes ud så længe, før noten fejler. Login, dagsgrænse og formatfejl ventes ikke ud.
 const VENT_MS = [20000, 60000];
-const VENTES_UD = new Set(['net', 'tjeneste']);
+const VENTES_UD = new Set(['net', 'forbindelse', 'tjeneste']);
+// Forbindelsen svigtede, men serveren kan have gjort arbejdet færdigt: samme job hentes eller sendes igen.
+// Ved alle andre fejl bruges et nyt job, så et gemt fejlsvar aldrig gives igen.
+const FORBINDELSE = new Set(['net', 'forbindelse']);
+// Uden hentJob (tests) kendes intet job, og lyden sendes.
+const ukendtJob = async () => { throw Object.assign(new Error('forbindelse'), { type: 'forbindelse', ukendtJob: true }); };
 // Flash skriver et tidspunkt mindst hvert 30. s. Et spring på over 2 min. betyder, at tale kan være sprunget over
 // (diagnosen 20. nov. 2026: 171 ord på 7½ min., uden fejl). Så behandles bidden som tom.
 const MAKS_SPRING_SEK = 120;
@@ -50,7 +56,7 @@ function fejlTypeFor(e, reserve) {
 export function lavForloeb({
   lager, login, sendLyd, sendMail, sendReferat, aktivAndetSted = async () => false, nu = Date.now, vedAendring = () => {}, vedUpload = () => {},
   vedBidder = () => {}, opdeling = standardOpdeling, bidder = BIDDER, vent = standardVent, omkodning = standardOmkodning,
-  vedAdvarsel = () => {},
+  vedAdvarsel = () => {}, hentJob = ukendtJob,
 }) {
   const igang = new Set();
   // Afsendelser, der kan stoppes, når brugeren sletter noten.
@@ -313,18 +319,25 @@ export function lavForloeb({
       // Næste trin: 10 min. efter en hel bid, 5 min. efter en bid på 10 min. Derefter kan bidden ikke deles mere.
       const naesteStr = SMAA_TRIN(bidder)[sti.length - 1];
       const plan = bid.wav ? [] : delPlan(indeks, bid, naesteStr);
-      const sendBid = (reserve = false) => medVent(() => {
+      const sendBid = (reserve = false) => {
+        // Et job pr. forsøg. Svigtede forbindelsen, sendes samme job igen: serveren giver så sit svar uden nyt kald.
+        let job = nyJobId();
+        return medVent(() => {
         const noegle = {};
         // smaabidder: appen kan dele bidden, så serveren giver en blokering videre i stedet for at bruge Transcribe.
         return sendLyd(lyd, mime, bevis, {
-          kunTekst: true, afsnit: true, smaabidder: plan.length > 0, reserve, varighedMs, oprettet: note.oprettet,
+          kunTekst: true, afsnit: true, smaabidder: plan.length > 0, reserve, varighedMs, oprettet: note.oprettet, job,
         }, undefined, {
           signal,
           // Skærmen viser bidder; "referatet laves" først, når alle bidder er færdige.
           vedSendt: () => {},
           vedFremdrift: (sendt, ialt) => { upload.set(noegle, { sendt, ialt }); meldUpload(); },
+        }).catch((e) => {
+          if (!FORBINDELSE.has(e?.type)) job = nyJobId();
+          throw e;
         }).finally(() => upload.delete(noegle));
-      });
+        });
+      };
       const delOp = async (forrige) => {
         saetSvar(tilstand[d], sti, { smaa: { plan, tekster: {}, ...(forrige ? { forrige } : {}) } });
         for (const s of plan) ventende.push({ d, bid: s, sti: [...sti, s.nr] });
@@ -506,7 +519,7 @@ export function lavForloeb({
     await advar(alle.some((b) => b.mangler && !b.tom) ? 'huller' : 'reddet');
     for (const d of tilServer) for (const b of d.bidder) delete b.tom;
     return sendReferat(
-      { dele: tilServer, titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet },
+      { dele: tilServer, titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet, job: nyJobId() },
       bevis,
       undefined,
       { signal },
@@ -518,7 +531,7 @@ export function lavForloeb({
     const medTale = tekster.filter((x) => x.trim());
     if (!medTale.length) return { tekst: '' };
     return sendReferat(
-      { tekster: medTale, titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet },
+      { tekster: medTale, titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet, job: nyJobId() },
       bevis,
       undefined,
       { signal },
@@ -570,18 +583,43 @@ export function lavForloeb({
         // er (delvis) transskriberet og går altid den vej, så lyd, der allerede er betalt for, aldrig sendes igen.
         const viaDele = (note.dele ?? 1) > 1 || note.deltekster?.length > 0 || note.kilde === 'filer' || note.bidder !== undefined
           || note.varighedMs > bidder.delFraMs || (!Number.isFinite(note.varighedMs) && (note.bytes ?? 0) > UKENDT_LANG_BYTES);
-        const sendHel = async (reserve) => sendLyd(await lager.hentLyd(id), note.mime, bevis, {
-          titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet, ...(reserve ? { reserve: true } : {}),
+        const sendHel = async (reserve, job) => sendLyd(await lager.hentLyd(id), note.mime, bevis, {
+          titel: note.titel, type: note.type, varighedMs: note.varighedMs, oprettet: note.oprettet, ...(reserve ? { reserve: true } : {}), job,
         }, undefined, {
           vedSendt: () => fremdrift(id, 'laver'),
           // Kun til skærmen. Gemmes ikke.
           vedFremdrift: (sendt, ialt) => vedUpload(id, sendt, ialt),
           signal,
         });
+        // Hele noten har et job-id, der gemmes, før lyden sendes (fejlen 17. dec. 2026: skærmen låste, og forbindelsen
+        // blev lukket, mens serveren arbejdede). Prøv igen og de automatiske genforsøg henter først serverens svar på
+        // jobbet; findes det ikke, eller var det en fejl, sendes lyden med et nyt job.
+        let job = note.job;
+        const helMedJob = async () => {
+          for (let i = 0; ; i++) {
+            try {
+              if (job) {
+                try {
+                  return await hentJob(job, bevis, { signal });
+                } catch (e) {
+                  if (signal.aborted || (FORBINDELSE.has(e?.type) && !e.ukendtJob)) throw e;
+                }
+              }
+              job = nyJobId();
+              await lager.opdaterNote(id, { job });
+              return await sendHel(false, job);
+            } catch (e) {
+              const plan = bidder.ventMs ?? VENT_MS;
+              if (!VENTES_UD.has(e?.type) || i >= plan.length || signal.aborted) throw e;
+              await vent(plan[i], signal);
+              if (signal.aborted) throw e;
+            }
+          }
+        };
         let svar = viaDele
           ? await behandlBidder(id, note, bevis, signal)
           // En tom tekst godtages aldrig som stilhed i første forsøg: den anden model prøver (som for en bid).
-          : await sendHel(false).then((s) => (erTomtSvar(s) && !signal.aborted ? sendHel(true) : s)).catch(async (e) => {
+          : await helMedJob().then((s) => (erTomtSvar(s) && !signal.aborted ? sendHel(true, nyJobId()) : s)).catch(async (e) => {
             // Google kunne ikke bruge hele filen (fx 400 efter et opkald under optagelsen, 30. nov. 2026), eller
             // filteret afviste den. Lyden prøves i småbidder; bidderne gemmes, så Prøv igen aldrig sender hele filen igen.
             if (!PROEV_SMAA.has(e?.type) || signal.aborted) throw e;
@@ -597,7 +635,8 @@ export function lavForloeb({
           await lager.opdaterNote(id, { status: STATUS.FEJL, fejlType: 'ingenTale' });
           return;
         }
-        const felter = { status: STATUS.TEKST_KLAR, tekst: svar.tekst };
+        // Svaret er gemt på telefonen: jobbet hos serveren skal ikke hentes igen.
+        const felter = { status: STATUS.TEKST_KLAR, tekst: svar.tekst, job: undefined };
         for (const k of ['titel', 'type', 'referat', 'pdf', 'filnavn', 'docx', 'docxFilnavn', 'emne', 'html', 'huller', 'mangler']) if (svar[k] !== undefined) felter[k] = svar[k];
         await lager.opdaterNote(id, felter);
       } catch (e) {

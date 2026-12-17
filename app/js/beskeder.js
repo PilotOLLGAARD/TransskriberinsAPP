@@ -2,6 +2,9 @@ export const BESKEDER = {
   mikrofonNaegtet: 'Appen må ikke bruge mikrofonen. Giv tilladelse i telefonens indstillinger, og prøv igen.',
   kanIkkeOptage: 'Telefonen kan ikke optage her. Åbn appen fra hjemmeskærmen.',
   net: 'Ingen forbindelse. Optagelsen er gemt. Prøv igen, når du har net.',
+  // Telefonen har net, men forbindelsen til serveren blev afbrudt undervejs (fx låst skærm; fejlen 17. dec. 2026).
+  // Appen har allerede prøvet igen af sig selv. Er serveren færdig, henter Prøv igen svaret uden at starte forfra.
+  forbindelse: 'Forbindelsen blev afbrudt, før referatet var færdigt. Optagelsen er gemt. Hold skærmen tændt, og tryk Prøv igen.',
   login: 'Du skal logge ind igen. Optagelsen er gemt.',
   adgang: 'Din konto har ikke adgang til appen. Optagelsen er gemt. Kontakt Rasmus Winther på rw@ollgaard.dk.',
   tjeneste: 'Det lykkedes ikke at lave referatet. Optagelsen er gemt. Prøv igen.',

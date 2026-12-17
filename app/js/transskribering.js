@@ -1,4 +1,4 @@
-import { API_URL, REFERAT_URL } from './konfig.js';
+import { API_URL, REFERAT_URL, JOB_URL } from './konfig.js';
 import { TYPER } from './typer.js';
 
 // Lidt over serverens egen grænse på 900 s, så serverens svar når frem først.
@@ -9,6 +9,17 @@ export const REFERAT_TIDSGRAENSE_MS = 4 * 60 * 1000;
 // Står uploaden helt stille så længe, er forbindelsen død (fx uden dækning). Så kan noten prøves igen
 // med det samme i stedet for at vente på TIDSGRAENSE_MS. Kun når telefonen selv melder fremdrift.
 const STILLE_MS = 90 * 1000;
+
+// Et job (fejlen 17. dec. 2026): mister telefonen forbindelsen, efter lyden er sendt (fx fordi skærmen låser, og iOS
+// lukker forbindelsen), gør serveren arbejdet færdigt, og appen henter svaret med korte kald til GET /job/<id>.
+// Serveren venter selv op til 20 s på svaret i hvert kald. Imellem netfejl ventes JOB_PAUSE_MS.
+const JOB_PAUSE_MS = 3000;
+const JOB_KALD_MS = 40 * 1000;
+const JOB_MAKS_MS = TIDSGRAENSE_MS;
+// Så mange gange må serveren sige, at jobbet ikke findes (en anden server, genstart), før noten sendes forfra.
+const JOB_MAKS_UKENDT = 3;
+// Så mange netfejl i træk (ca. 30 s), før appen giver op og selv prøver igen senere (forloeb.js).
+const JOB_MAKS_NETFEJL = 10;
 
 export const FEJLTYPER = { 401: 'login', 403: 'adgang', 411: 'kanIkkeBehandles', 413: 'kanIkkeBehandles', 415: 'kanIkkeBehandles', 422: 'kanIkkeBehandles' };
 
@@ -27,6 +38,98 @@ export function kombinerSignaler(signaler) {
   return ctrl.signal;
 }
 
+/** Som AbortSignal.timeout, som først findes i Safari 16 (iOS 15 har den ikke). */
+export function tidsgraense(ms) {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(new DOMException('Tiden er gået', 'TimeoutError')), ms);
+  // Som AbortSignal.timeout holder timeren ikke Node i live (kun i testene; browsere har ingen unref).
+  t?.unref?.();
+  return ctrl.signal;
+}
+
+/** Et tilfældigt job-id (UUID v4). crypto.randomUUID findes først i Safari 15.4. */
+export function nyJobId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/**
+ * Den rigtige besked, når forbindelsen svigter: "Ingen forbindelse" kun, når telefonen selv siger, at den er uden net.
+ * Ellers blev forbindelsen afbrudt (låst skærm, et net, der lukker lange forespørgsler, eller en fejl undervejs).
+ */
+function forbindelsesFejl() {
+  return globalThis.navigator?.onLine === false ? 'net' : 'forbindelse';
+}
+
+const sov = (ms, signal) => new Promise((ok) => {
+  const t = setTimeout(ok, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(t); ok(); }, { once: true });
+});
+
+/**
+ * Lytter efter, at appen kommer frem igen efter at have været skjult (låst skærm, en anden app).
+ * Så kan en forespørgsel, iOS har sat på pause, være død uden at sige det. Giver en funktion, der stopper lytningen.
+ */
+function vedGenoptag(synlighed, kald) {
+  if (!synlighed?.addEventListener) return () => {};
+  let skjult = synlighed.visibilityState === 'hidden';
+  const lyt = () => {
+    if (synlighed.visibilityState === 'hidden') skjult = true;
+    else if (skjult) kald();
+  };
+  synlighed.addEventListener('visibilitychange', lyt);
+  return () => synlighed.removeEventListener('visibilitychange', lyt);
+}
+
+/**
+ * Svaret på et job, som serveren arbejder på eller er færdig med (GET /job/<id>). Spørger igen, mens serveren svarer 202
+ * ("kører"), og efter en netfejl (fx mens telefonen stadig er låst). Kaster SendFejl som sendLyd; findes jobbet ikke,
+ * er fejlen forbindelse med ukendtJob: true, så noten kan sendes forfra.
+ */
+export async function hentJob(job, bevis, {
+  signal, hent = (...a) => fetch(...a), pauseMs = JOB_PAUSE_MS, maksMs = JOB_MAKS_MS, maksUkendt = JOB_MAKS_UKENDT,
+  maksNetfejl = JOB_MAKS_NETFEJL,
+} = {}) {
+  const slut = Date.now() + maksMs;
+  let ukendt = 0;
+  let netfejl = 0;
+  while (Date.now() < slut) {
+    if (signal?.aborted) throw new SendFejl('net');
+    let svar;
+    try {
+      svar = await hent(`${JOB_URL}/${job}`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${bevis}` },
+        cache: 'no-store',
+        signal: kombinerSignaler([tidsgraense(JOB_KALD_MS), signal]),
+      });
+    } catch {
+      if (signal?.aborted) throw new SendFejl('net');
+      if (++netfejl >= maksNetfejl) throw new SendFejl(forbindelsesFejl());
+      await sov(pauseMs, signal);
+      continue;
+    }
+    netfejl = 0;
+    // Serveren har selv ventet. En kort pause, så en server, der svarer straks, aldrig giver en løkke uden ophold.
+    if (svar.status === 202) {
+      await sov(Math.min(pauseMs, 500), signal);
+      continue;
+    }
+    if (svar.status === 404) {
+      if (++ukendt >= maksUkendt) throw Object.assign(new SendFejl(forbindelsesFejl()), { ukendtJob: true });
+      await sov(pauseMs, signal);
+      continue;
+    }
+    return laesSvar(svar);
+  }
+  throw new SendFejl(forbindelsesFejl());
+}
+
 export class SendFejl extends Error {
   constructor(type) {
     super(type);
@@ -34,9 +137,11 @@ export class SendFejl extends Error {
   }
 }
 
-function metaHeadere({ titel, type, varighedMs, oprettet, kunTekst, afsnit, smaabidder, reserve } = {}) {
+function metaHeadere({ titel, type, varighedMs, oprettet, kunTekst, afsnit, smaabidder, reserve, job } = {}) {
   // Appen forstår { tekst, referatMangler }: fejler referatet, laves kun det igen. Ældre apps får den gamle fejl.
   const h = { 'x-referat-mangler': '1' };
+  // Serveren gør arbejdet færdigt, selvom forbindelsen lukkes, og svaret kan hentes med GET /job/<id>.
+  if (job) h['x-job'] = job;
   // Headere må kun indeholde ASCII, så titlen sendes URL-kodet.
   if (typeof titel === 'string' && titel.trim()) {
     // Et halvt tegn må aldrig stoppe afsendelsen. Det erstattes, så encodeURIComponent ikke kaster.
@@ -63,7 +168,9 @@ function metaHeadere({ titel, type, varighedMs, oprettet, kunTekst, afsnit, smaa
  * og hvor meget der er sendt undervejs (vedFremdrift(sendt, ialt) i bytes).
  * fetch kan ikke vise fremdrift for upload i alle browsere.
  */
-export function hentMedFremdrift(url, { method, headers, body, signal, vedSendt, vedFremdrift, stilleMs = STILLE_MS }, Xhr = globalThis.XMLHttpRequest) {
+export function hentMedFremdrift(url, {
+  method, headers, body, signal, vedSendt, vedFremdrift, stilleMs = STILLE_MS, genoptag = false, synlighed = globalThis.document,
+}, Xhr = globalThis.XMLHttpRequest) {
   if (typeof Xhr !== 'function') return fetch(url, { method, headers, body, signal });
   return new Promise((ok, fejl) => {
     const x = new Xhr();
@@ -79,8 +186,12 @@ export function hentMedFremdrift(url, { method, headers, body, signal, vedSendt,
       vedSendt?.();
     };
     const afbryd = () => x.abort();
+    // Med et job: kommer appen frem igen, efter lyden er sendt, afbrydes ventetiden, og svaret hentes med GET /job.
+    // En forespørgsel, iOS har sat på pause, kan ellers hænge i op til 16 minutter.
+    const stopGenoptag = genoptag ? vedGenoptag(synlighed, () => { if (meldt) afbryd(); }) : () => {};
     const faerdig = () => {
       stopVagt();
+      stopGenoptag();
       signal?.removeEventListener('abort', afbryd);
     };
     x.open(method, url);
@@ -120,8 +231,11 @@ export function hentMedFremdrift(url, { method, headers, body, signal, vedSendt,
  * vedSendt kaldes, når hele lyden er sendt, og vedFremdrift(sendt, ialt) undervejs. signal afbryder (fx når brugeren sletter optagelsen).
  * Kaster SendFejl med typen, appen skal vise.
  */
-export async function sendLyd(lyd, mime, bevis, meta = {}, hent = hentMedFremdrift, { vedSendt, vedFremdrift, signal } = {}) {
-  const signaler = [AbortSignal.timeout(TIDSGRAENSE_MS), ...(signal ? [signal] : [])];
+export async function sendLyd(lyd, mime, bevis, meta = {}, hent = hentMedFremdrift, {
+  vedSendt, vedFremdrift, signal, hentJobKald, pauseMs,
+} = {}) {
+  const signaler = [tidsgraense(TIDSGRAENSE_MS), ...(signal ? [signal] : [])];
+  let sendt = false;
   let svar;
   try {
     svar = await hent(API_URL, {
@@ -129,11 +243,15 @@ export async function sendLyd(lyd, mime, bevis, meta = {}, hent = hentMedFremdri
       headers: { authorization: `Bearer ${bevis}`, 'content-type': mime, ...metaHeadere(meta) },
       body: lyd,
       signal: kombinerSignaler(signaler),
-      vedSendt,
+      vedSendt: () => { sendt = true; vedSendt?.(); },
       vedFremdrift,
+      genoptag: Boolean(meta.job),
     });
   } catch {
-    throw new SendFejl('net');
+    if (signal?.aborted) throw new SendFejl('net');
+    // Lyden nåede frem, men svaret gjorde ikke: serveren arbejder videre, og svaret hentes uden at sende lyden igen.
+    if (meta.job && sendt) return hentJob(meta.job, bevis, { signal, ...(hentJobKald ? { hent: hentJobKald } : {}), ...(pauseMs ? { pauseMs } : {}) });
+    throw new SendFejl(forbindelsesFejl());
   }
   return laesSvar(svar);
 }
@@ -158,7 +276,9 @@ async function laesSvar(svar) {
  * Ét referat af delteksterne fra en afbrudt optagelse. Intet lyd sendes.
  * Svaret er som fra sendLyd: tekst, titel, referat, pdf, filnavn, emne og html.
  */
-export async function sendReferat({ tekster, dele, titel, type, varighedMs, oprettet }, bevis, hent = (...a) => fetch(...a), { signal } = {}) {
+export async function sendReferat({ tekster, dele, titel, type, varighedMs, oprettet, job }, bevis, hent = (...a) => fetch(...a), {
+  signal, hentJobKald, pauseMs,
+} = {}) {
   // dele: bidder med tider fra en lang optagelse eller flere filer. tekster: dele af en afbrudt optagelse (før).
   const krop = dele ? { dele } : { tekster };
   if (typeof titel === 'string') krop.titel = titel;
@@ -166,15 +286,22 @@ export async function sendReferat({ tekster, dele, titel, type, varighedMs, opre
   if (Number.isFinite(varighedMs)) krop.varighedSek = Math.round(varighedMs / 1000);
   if (Number.isFinite(oprettet)) krop.optaget = oprettet;
   let svar;
+  // Med et job: kommer appen frem igen efter at have været skjult, hentes svaret med GET /job i stedet for at vente.
+  const genoptaget = new AbortController();
+  const stopGenoptag = job ? vedGenoptag(globalThis.document, () => genoptaget.abort()) : () => {};
   try {
     svar = await hent(REFERAT_URL, {
       method: 'POST',
-      headers: { authorization: `Bearer ${bevis}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${bevis}`, 'content-type': 'application/json', ...(job ? { 'x-job': job } : {}) },
       body: JSON.stringify(krop),
-      signal: kombinerSignaler([AbortSignal.timeout(REFERAT_TIDSGRAENSE_MS), signal]),
+      signal: kombinerSignaler([tidsgraense(REFERAT_TIDSGRAENSE_MS), signal, genoptaget.signal]),
     });
   } catch {
-    throw new SendFejl('net');
+    if (signal?.aborted) throw new SendFejl('net');
+    if (job) return hentJob(job, bevis, { signal, ...(hentJobKald ? { hent: hentJobKald } : {}), ...(pauseMs ? { pauseMs } : {}) });
+    throw new SendFejl(forbindelsesFejl());
+  } finally {
+    stopGenoptag();
   }
   // Et afvist format er ikke lydens skyld. Optagelsen kan sendes igen.
   // Heller ikke for stor, uden længde eller i forkert format (411, 413, 415): der sendes ingen lyd. "Google kunne ikke

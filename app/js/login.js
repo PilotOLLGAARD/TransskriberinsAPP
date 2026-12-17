@@ -1,6 +1,8 @@
 // Login med Microsoft Entra ID via MSAL. Beslutningen om adgang tages på serveren.
 // Redirect, ikke popup. Login startes kun, når brugeren trykker, så det aldrig afbryder en optagelse.
 
+import { tidsgraense } from './transskribering.js';
+
 const MAIL_SCOPE = 'https://graph.microsoft.com/Mail.Send';
 const NET_KODER = new Set([
   'no_network_connectivity',
@@ -148,7 +150,7 @@ export function lavLogin({
       if (nu() - Number(hukommelse.getItem(SIDST_FORNYET) || 0) < FORNY_MS) return;
       // Kun med net, der virker. Ellers står appen på en fejlside hos Microsoft i stedet for i appen.
       try {
-        const svar = await hent(`${authority}/v2.0/.well-known/openid-configuration`, { cache: 'no-store', signal: AbortSignal.timeout(NET_MS) });
+        const svar = await hent(`${authority}/v2.0/.well-known/openid-configuration`, { cache: 'no-store', signal: tidsgraense(NET_MS) });
         if (!svar?.ok) return;
       } catch {
         return;

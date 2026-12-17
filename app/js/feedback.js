@@ -5,7 +5,7 @@
 // andre steder end på telefonen, til Microsoft har taget imod mailen. Afsenderens navn og mail følger af sig selv.
 
 import { GRAPH_URL } from './konfig.js';
-import { SendFejl, kombinerSignaler } from './transskribering.js';
+import { SendFejl, kombinerSignaler, tidsgraense } from './transskribering.js';
 
 export const FEEDBACK_TIL = 'rw@ollgaard.dk';
 export const FEEDBACK_EMNE = 'Feedback på transskriberingsappen';
@@ -103,7 +103,7 @@ export async function sendFeedback({
   try {
     svar = await hent(`${GRAPH_URL}/me/sendMail`, {
       method: 'POST',
-      signal: kombinerSignaler([AbortSignal.timeout(TIDSGRAENSE_MS), signal]),
+      signal: kombinerSignaler([tidsgraense(TIDSGRAENSE_MS), signal]),
       headers: { authorization: `Bearer ${bevis}`, 'content-type': 'application/json' },
       body: JSON.stringify({ message: lavFeedbackMail({ tekst, version, telefon, skrevet, ...(emne ? { emne } : {}) }), saveToSentItems: true }),
     });

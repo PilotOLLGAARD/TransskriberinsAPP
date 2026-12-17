@@ -16,7 +16,7 @@ import { lavNotifikationer } from './notifikation.js';
 import { LAAS_PRAEFIKS, browserMedier, lavOptager } from './optager.js';
 import { lavTilbage } from './tilbage.js';
 import { FORTRYD_MS, STATUS, slettesOm } from './tilstand.js';
-import { sendLyd, sendReferat } from './transskribering.js';
+import { sendLyd, sendReferat, hentJob } from './transskribering.js';
 import { typeNavn } from './typer.js';
 import { lavVaagen } from './vaagen.js';
 import { anslaaetSek, tilbageTekst } from './ventetid.js';
@@ -29,6 +29,8 @@ const login = LOKAL
   : lavLogin({ msal: window.msal, entra: ENTRA, redirectUri: new URL('./', location.href).href });
 const forloeb = lavForloeb({
   lager, login, sendLyd, sendMail, sendReferat,
+  // Serverens svar på en afsendelse, hvor forbindelsen blev afbrudt (fejlen 17. dec. 2026).
+  hentJob,
   aktivAndetSted: async (id) => (await optagelserAndetSted())?.has(id) ?? null,
   // Fremdriften vises på skærmen efter Send.
   vedAendring: () => { opdater().catch(() => {}); },

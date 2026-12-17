@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sendLyd, sendReferat, hentMedFremdrift, REFERAT_TIDSGRAENSE_MS } from '../js/transskribering.js';
+import { sendLyd, sendReferat, hentMedFremdrift, REFERAT_TIDSGRAENSE_MS, hentJob, nyJobId, tidsgraense } from '../js/transskribering.js';
 
 const LYD = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mp4' });
 
@@ -42,9 +42,24 @@ for (const [status, type] of TILFAELDE) {
   });
 }
 
-test('netværksfejl giver net', async () => {
+/** Sætter navigator.onLine under testen (Node har ingen). */
+async function medOnLine(vaerdi, fn) {
+  const foer = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: vaerdi }, configurable: true, writable: true });
+  try {
+    return await fn();
+  } finally {
+    if (foer) Object.defineProperty(globalThis, 'navigator', foer);
+    else delete globalThis.navigator;
+  }
+}
+
+test('netværksfejl uden net giver net ("Ingen forbindelse"); med net giver den forbindelse ("Forbindelsen blev afbrudt")', async () => {
   const hent = async () => { throw new TypeError('Failed to fetch'); };
-  await assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, hent), (e) => e.type === 'net');
+  await medOnLine(false, () => assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, hent), (e) => e.type === 'net'));
+  await medOnLine(true, () => assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, hent), (e) => e.type === 'forbindelse'));
+  await medOnLine(false, () => assert.rejects(sendReferat({ tekster: ['a'] }, 'b', hent), (e) => e.type === 'net'));
+  await medOnLine(true, () => assert.rejects(sendReferat({ tekster: ['a'] }, 'b', hent), (e) => e.type === 'forbindelse'));
 });
 
 test('200 uden tekst giver tjeneste', async () => {
@@ -133,7 +148,8 @@ test('sendReferat giver samme fejltyper som sendLyd', async () => {
   for (const [status, type] of [[401, 'login'], [403, 'adgang'], [400, 'tjeneste'], [502, 'tjeneste']]) {
     await assert.rejects(sendReferat({ tekster: ['a'] }, 'b', async () => new Response('{}', { status })), (e) => e.type === type, String(status));
   }
-  await assert.rejects(sendReferat({ tekster: ['a'] }, 'b', async () => { throw new TypeError('x'); }), (e) => e.type === 'net');
+  // Med net er det en afbrudt forbindelse, ikke "Ingen forbindelse" (fejlen 17. dec. 2026).
+  await assert.rejects(sendReferat({ tekster: ['a'] }, 'b', async () => { throw new TypeError('x'); }), (e) => e.type === 'forbindelse');
 });
 
 test('vedSendt gives videre og kaldes, når lyden er sendt', async () => {
@@ -248,9 +264,9 @@ test('upload, der går i stå, afbrydes, så noten kan prøves igen i stedet for
   assert.ok(Date.now() - start < 1000);
 });
 
-test('upload, der går i stå, giver net fra sendLyd', { timeout: 2000 }, async () => {
+test('upload, der går i stå, giver forbindelse fra sendLyd', { timeout: 2000 }, async () => {
   const hent = (url, valg) => hentMedFremdrift(url, { ...valg, stilleMs: 50 }, tidsstyretXhr({ fremdrift: [[5, 10]] }));
-  await assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, hent), (e) => e.type === 'net');
+  await assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', {}, hent), (e) => e.type === 'forbindelse');
 });
 
 test('langsom upload, der hele tiden kommer videre, afbrydes ikke', async () => {
@@ -373,4 +389,141 @@ test('/referat med 411, 413 eller 415 er ikke lydens skyld: tjeneste, ikke kanIk
     const hent = async () => new Response(JSON.stringify({ fejl: 'kan-ikke-behandles' }), { status });
     await assert.rejects(sendReferat({ tekster: ['A'] }, 'b', hent), (e) => e.type === 'tjeneste', `status ${status}`);
   }
+});
+
+// Fejlen 17. dec. 2026: skærmen låste, og iOS lukkede forbindelsen ca. 48 s efter Send, mens serveren arbejdede.
+// Med et job-id henter appen svaret bagefter med korte kald (GET /job/<id>) i stedet for at starte forfra.
+
+const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+/** Falske svar fra GET /job i rækkefølge. Et Error kastes som netværksfejl. */
+function jobSvar(...raekke) {
+  const kald = [];
+  const hent = async (url, valg) => {
+    kald.push({ url: String(url), valg });
+    const n = raekke.length > 1 ? raekke.shift() : raekke[0];
+    if (n instanceof Error) throw n;
+    return new Response(JSON.stringify(n.krop ?? {}), { status: n.status });
+  };
+  return { hent, kald };
+}
+
+test('nyJobId giver et tilfældigt UUID, også uden crypto.randomUUID (iOS før 15.4)', () => {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  assert.match(nyJobId(), uuid);
+  const foer = crypto.randomUUID;
+  crypto.randomUUID = undefined;
+  try {
+    const a = nyJobId();
+    assert.match(a, uuid);
+    assert.notEqual(a, nyJobId());
+  } finally {
+    crypto.randomUUID = foer;
+  }
+});
+
+test('job-id sendes som x-job', async () => {
+  let headere;
+  await sendLyd(LYD, 'audio/mp4', 'b', { job: ID }, async (url, valg) => { headere = valg.headers; return new Response(JSON.stringify({ tekst: 'Hej' }), { status: 200 }); });
+  assert.equal(headere['x-job'], ID);
+  let referatHeadere;
+  await sendReferat({ tekster: ['a'], job: ID }, 'b', async (url, valg) => { referatHeadere = valg.headers; return new Response(JSON.stringify({ tekst: 'Hej' }), { status: 200 }); });
+  assert.equal(referatHeadere['x-job'], ID);
+});
+
+test('lukkes forbindelsen, efter lyden er sendt, hentes svaret med GET /job uden at sende lyden igen', async () => {
+  let sendt = 0;
+  const hent = async (url, valg) => { sendt++; valg.vedSendt(); throw new TypeError('Load failed'); };
+  const job = jobSvar(new TypeError('stadig låst'), { status: 202, krop: { status: 'koerer' } }, { status: 200, krop: { tekst: 'Hej', referat: { opsummering: 'R' } } });
+  const svar = await medOnLine(true, () => sendLyd(LYD, 'audio/mp4', 'beviset', { job: ID }, hent, { hentJobKald: job.hent, pauseMs: 1 }));
+  assert.equal(svar.tekst, 'Hej');
+  assert.equal(sendt, 1);
+  assert.equal(job.kald.length, 3);
+  assert.match(job.kald[0].url, new RegExp(`/job/${ID}$`));
+  assert.equal(job.kald[0].valg.headers.authorization, 'Bearer beviset');
+});
+
+test('lukkes forbindelsen, før lyden er sendt, spørges der ikke efter jobbet', async () => {
+  const hent = async () => { throw new TypeError('Load failed'); };
+  const job = jobSvar({ status: 200, krop: { tekst: 'Hej' } });
+  await medOnLine(true, () => assert.rejects(sendLyd(LYD, 'audio/mp4', 'b', { job: ID }, hent, { hentJobKald: job.hent, pauseMs: 1 }), (e) => e.type === 'forbindelse'));
+  assert.equal(job.kald.length, 0);
+});
+
+test('/referat: lukkes forbindelsen, hentes referatet med GET /job', async () => {
+  const hent = async () => { throw new TypeError('Load failed'); };
+  const job = jobSvar({ status: 200, krop: { tekst: 'Hej', referat: {} } });
+  const svar = await medOnLine(true, () => sendReferat({ tekster: ['a'], job: ID }, 'b', hent, { hentJobKald: job.hent, pauseMs: 1 }));
+  assert.equal(svar.tekst, 'Hej');
+});
+
+test('hentJob: et ukendt job (fx en anden server eller genstart) giver forbindelse efter tre forsøg, så noten sendes forfra', async () => {
+  const job = jobSvar({ status: 404, krop: { fejl: 'ukendt-job' } });
+  await medOnLine(true, () => assert.rejects(hentJob(ID, 'b', { hent: job.hent, pauseMs: 1 }), (e) => e.type === 'forbindelse' && e.ukendtJob === true));
+  assert.equal(job.kald.length, 3);
+  const en = jobSvar({ status: 404 });
+  await assert.rejects(hentJob(ID, 'b', { hent: en.hent, pauseMs: 1, maksUkendt: 1 }), (e) => e.ukendtJob === true);
+  assert.equal(en.kald.length, 1);
+});
+
+test('hentJob: serverens fejl og login gives videre som ved afsendelse', async () => {
+  await assert.rejects(hentJob(ID, 'b', { hent: jobSvar({ status: 401 }).hent, pauseMs: 1 }), (e) => e.type === 'login');
+  await assert.rejects(hentJob(ID, 'b', { hent: jobSvar({ status: 422, krop: { fejl: 'kan-ikke-behandles' } }).hent, pauseMs: 1 }), (e) => e.type === 'kanIkkeBehandles');
+  await assert.rejects(hentJob(ID, 'b', { hent: jobSvar({ status: 503, krop: { fejl: 'kvote' } }).hent, pauseMs: 1 }), (e) => e.type === 'kvote');
+});
+
+test('hentJob: netfejl undervejs prøves igen, og uden net til sidst siges "Ingen forbindelse"', async () => {
+  const job = jobSvar(new TypeError('x'), new TypeError('x'), { status: 200, krop: { tekst: 'Hej' } });
+  assert.equal((await hentJob(ID, 'b', { hent: job.hent, pauseMs: 1 })).tekst, 'Hej');
+  const altid = jobSvar(new TypeError('x'));
+  await medOnLine(false, () => assert.rejects(hentJob(ID, 'b', { hent: altid.hent, pauseMs: 1 }), (e) => e.type === 'net'));
+  assert.equal(altid.kald.length, 10, 'giver op efter 10 netfejl i træk (ca. 30 s), så Prøv igen uden net ikke hænger');
+  const tid = jobSvar(new TypeError('x'));
+  await medOnLine(true, () => assert.rejects(hentJob(ID, 'b', { hent: tid.hent, pauseMs: 1, maksMs: 30, maksNetfejl: 1e9 }), (e) => e.type === 'forbindelse'));
+});
+
+test('hentJob: Slet stopper ventetiden', async () => {
+  const ctrl = new AbortController();
+  const job = jobSvar({ status: 202 });
+  const loefte = hentJob(ID, 'b', { hent: job.hent, pauseMs: 1, signal: ctrl.signal });
+  setTimeout(() => ctrl.abort(), 20);
+  await assert.rejects(loefte, (e) => e.type === 'net');
+});
+
+test('tidsgraense virker uden AbortSignal.timeout (iOS 15)', async () => {
+  const foer = AbortSignal.timeout;
+  AbortSignal.timeout = undefined;
+  try {
+    const s = tidsgraense(20);
+    assert.equal(s.aborted, false);
+    await new Promise((ok) => setTimeout(ok, 60));
+    assert.equal(s.aborted, true);
+    assert.deepEqual(await sendLyd(LYD, 'audio/mp4', 'b', {}, async () => new Response(JSON.stringify({ tekst: 'Hej' }), { status: 200 })), { tekst: 'Hej' });
+    assert.ok((await sendReferat({ tekster: ['a'] }, 'b', async () => new Response(JSON.stringify({ tekst: 'Hej' }), { status: 200 }))).tekst);
+  } finally {
+    AbortSignal.timeout = foer;
+  }
+});
+
+test('kommer appen frem igen efter at have været skjult, afbrydes ventetiden på et job, så svaret hentes med det samme', async () => {
+  const synlighed = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const Xhr = tidsstyretXhr({ fremdrift: [[1, 100]] });
+  const loefte = hentMedFremdrift('/x', { ...VALG, genoptag: true, synlighed }, Xhr);
+  await new Promise((ok) => setTimeout(ok, 20));
+  synlighed.visibilityState = 'hidden';
+  synlighed.dispatchEvent(new Event('visibilitychange'));
+  synlighed.visibilityState = 'visible';
+  synlighed.dispatchEvent(new Event('visibilitychange'));
+  await assert.rejects(loefte, (e) => e.name === 'AbortError');
+});
+
+test('uden job afbrydes intet, når appen kommer frem igen', async () => {
+  const synlighed = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const loefte = hentMedFremdrift('/x', { ...VALG, synlighed }, tidsstyretXhr({ fremdrift: [[1, 100]], svarEfter: 60 }));
+  await new Promise((ok) => setTimeout(ok, 20));
+  synlighed.visibilityState = 'hidden';
+  synlighed.dispatchEvent(new Event('visibilitychange'));
+  synlighed.visibilityState = 'visible';
+  synlighed.dispatchEvent(new Event('visibilitychange'));
+  assert.equal((await loefte).status, 200);
 });
